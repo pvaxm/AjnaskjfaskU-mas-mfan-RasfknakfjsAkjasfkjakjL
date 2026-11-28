@@ -1,0 +1,1417 @@
+local Blossom = loadstring(game:HttpGet("https://raw.githubusercontent.com/mmr1337/Blossom/refs/heads/main/Blossom.luau"))()
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local Player = Players.LocalPlayer
+local PlayerGui = Player:WaitForChild("PlayerGui")
+
+if _G.__moscowCleanup then
+    pcall(_G.__moscowCleanup)
+end
+
+local running = true
+local cooldown = false
+local connections = {}
+
+local BASE_UPWARD_VELOCITY = 50
+local LAUNCH_OFFSET = 5
+local GOAL_OFFSET = Vector3.new(0, 0.5, 0)
+local ARC_STYLE = "high"
+local MAX_FLIGHT_TIME = 4
+local MIN_FLIGHT_TIME = 0.025
+local ROOT_SAMPLES = 2000
+
+local AUTO_BODY_ENABLED = false
+local AUTO_GUARD_ENABLED = false
+local LEGIT_SHOTS_ENABLED = false
+local ANTI_TRAVEL_ENABLED = false
+local TEAM_CHECK = true
+local AUTO_BODY_MAX_DISTANCE = 80
+local AUTO_BODY_BASE_SPEED = 10
+local AUTO_BODY_BOOST = 25
+local GUARD_CONTACT = 1.6
+local GUARD_MAX_INTERCEPT = 12
+local GUARD_LEAD_TIME = 0.18
+local GUARD_SMOOTH = 18
+local GUARD_TURN_SPEED = 10
+local GUARD_WALK_SPEED = 26
+local GUARD_JUMP_HEIGHT = 3
+local HAND_SWITCH_COOLDOWN = 0.3
+local HAND_SWITCH_DISTANCE_MARGIN = 0.5
+local INVERT_HAND_DETECTION = false
+local lastHandSwitch = 0
+
+local JUMP_SHOT_ENABLED = false
+local JUMP_SHOT_DELAY = 0.32
+local jumpShotPending = false
+local jumpShotToken = 0
+
+local SPEED_ENABLED = false
+local SPEED_VALUE = 30
+
+local JUMP_ENABLED = false
+local JUMP_VALUE = 50
+local savedJumpHeight = nil
+local savedJumpPower = nil
+
+local NOCLIP_ENABLED = false
+
+local FLY_ENABLED = false
+local FLY_SPEED = 40
+
+local MAX_POWER_ENABLED = false
+local ballPowerRemote = nil
+
+local detailsRemote = nil
+local SPOOF_DETAILS = true
+
+task.spawn(function()
+    local remotes = ReplicatedStorage:WaitForChild("[Game] Remotes", 10)
+    if remotes then
+        ballPowerRemote = remotes:WaitForChild("BallPower", 10)
+        local details = remotes:FindFirstChild("details")
+        if details and details:IsA("RemoteFunction") then
+            detailsRemote = details
+            details.OnClientInvoke = function()
+                local character = Player.Character
+                local hum = character and character:FindFirstChildOfClass("Humanoid")
+                local result = {
+                    Name      = Player.Name,
+                    WalkSpeed = SPOOF_DETAILS and 16 or (hum and hum.WalkSpeed or 16),
+                    JumpPower = SPOOF_DETAILS and 50 or (hum and hum.JumpPower or 50),
+                }
+                for _, limb in next, {"Right Leg","Left Leg","Right Arm","Left Arm","Torso","Head"} do
+                    local part = character and character:FindFirstChild(limb)
+                    result[limb] = part and part.Size or Vector3.new(1,1,1)
+                end
+                return result
+            end
+        end
+    end
+end)
+
+local function syncMaxPowerToServer(ball)
+    if not MAX_POWER_ENABLED or not ball then return end
+    if not ballPowerRemote then return end
+    pcall(function()
+        ballPowerRemote:FireServer(100)
+    end)
+end
+
+local function setStatus(message, color)
+end
+
+local oldGui = PlayerGui:FindFirstChild("Moscow") or PlayerGui:FindFirstChild("oblit hub lol") or PlayerGui:FindFirstChild("oblits silent aim lol") or PlayerGui:FindFirstChild("MoscowKeybinds")
+if oldGui then
+    oldGui:Destroy()
+end
+
+local function getHeldBall()
+    local character = Player.Character
+    if not character then return nil end
+
+    local ball = character:FindFirstChild("Ball")
+    if ball and ball:IsA("BasePart") and ball:FindFirstChild("ShootRequest") then
+        return ball
+    end
+
+    local playerFolder = Workspace:FindFirstChild(Player.Name)
+    if playerFolder then
+        ball = playerFolder:FindFirstChild("Ball")
+        if ball and ball:IsA("BasePart") and ball:FindFirstChild("ShootRequest") then
+            return ball
+        end
+    end
+
+    local hrp = character:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        for _, child in next, Workspace:GetChildren() do
+            if child.Name == "Ball" and child:IsA("BasePart") then
+                local lastPlayer = child:FindFirstChild("LastPlayer")
+                if lastPlayer and lastPlayer.Value == Player.Name and child:FindFirstChild("ShootRequest") then
+                    return child
+                end
+            end
+        end
+    end
+
+    return nil
+end
+
+local isOpponent
+
+local function getBallHolder()
+    local nearestPlayer = nil
+    local nearestBall = nil
+    local shortestDistance = math.huge
+
+    local character = Player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+
+    if not root then
+        return nil, nil
+    end
+
+    for _, other in next, Players:GetPlayers() do
+        if other ~= Player and other.Character then
+            local otherCharacter = other.Character
+            local otherRoot = otherCharacter:FindFirstChild("HumanoidRootPart")
+            local hum = otherCharacter:FindFirstChildOfClass("Humanoid")
+
+            if otherRoot and hum and hum.Health > 0 then
+                local ball = otherCharacter:FindFirstChild("Ball")
+
+                if ball then
+                    local distance = (root.Position - otherRoot.Position).Magnitude
+
+                    if distance < shortestDistance then
+                        shortestDistance = distance
+                        nearestPlayer = other
+                        nearestBall = ball
+                    end
+                end
+            end
+        end
+    end
+
+    return nearestPlayer, nearestBall
+end
+
+local function getPower()
+    if MAX_POWER_ENABLED and getHeldBall() then
+        return 100
+    end
+
+    local powerUI = PlayerGui:FindFirstChild("PowerUI")
+    local frame = powerUI and powerUI:FindFirstChild("PowerFrame")
+    local label = frame and frame:FindFirstChild("PowerLabel")
+
+    if not label then
+        return nil
+    end
+
+    local power = tonumber(label.Text)
+    if not power then return nil end
+    return math.clamp(power, 0, 100)
+end
+
+local antiTravelConn
+local lastFireAt = 0
+
+local function setupAntiTravel()
+    if antiTravelConn then
+        antiTravelConn:Disconnect()
+        antiTravelConn = nil
+    end
+
+    if not ANTI_TRAVEL_ENABLED then return end
+
+    antiTravelConn = RunService.Stepped:Connect(function()
+        if not running or not ANTI_TRAVEL_ENABLED then return end
+
+        local character = Player.Character
+        if not character then return end
+        local root = character:FindFirstChild("HumanoidRootPart")
+        local hum = character:FindFirstChildOfClass("Humanoid")
+        if not root or not hum then return end
+
+        if getHeldBall() then
+            if os.clock() - lastFireAt < 0.2 then
+                local vel = root.AssemblyLinearVelocity
+                root.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
+
+                if hum.FloorMaterial == Enum.Material.Air and vel.Y > 0 then
+                    root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                end
+            end
+        end
+    end)
+    table.insert(connections, antiTravelConn)
+end
+
+local function markShotFired()
+    lastFireAt = os.clock()
+end
+
+local FPS_BOOST_ENABLED = false
+local fpsSeen = setmetatable({}, { __mode = "k" })
+local fpsRestores = {}
+local fpsConnections = {}
+
+local function record(obj, prop, value)
+    local ok, old = pcall(function() return obj[prop] end)
+    if ok then
+        table.insert(fpsRestores, { obj = obj, prop = prop, value = old })
+    end
+    pcall(function() obj[prop] = value end)
+end
+
+local function stripInstance(obj)
+    if not FPS_BOOST_ENABLED then return end
+    if fpsSeen[obj] then return end
+
+    if obj:IsA("BasePart") then
+        local character = obj:FindFirstAncestorOfClass("Model")
+        if character and character:FindFirstChildOfClass("Humanoid") then
+            return
+        end
+    end
+
+    pcall(function()
+        if obj:IsA("BasePart") then
+            fpsSeen[obj] = true
+            record(obj, "CastShadow", false)
+            record(obj, "Reflectance", 0)
+            record(obj, "Material", Enum.Material.SmoothPlastic)
+        elseif obj:IsA("Decal") or obj:IsA("Texture") then
+            fpsSeen[obj] = true
+            record(obj, "Transparency", 1)
+        elseif obj:IsA("SurfaceAppearance") then
+            fpsSeen[obj] = true
+            record(obj, "ColorMap", "")
+        elseif obj:IsA("ParticleEmitter") then
+            fpsSeen[obj] = true
+            record(obj, "Enabled", false)
+        elseif obj:IsA("Trail") or obj:IsA("Beam") then
+            fpsSeen[obj] = true
+            record(obj, "Enabled", false)
+        elseif obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+            fpsSeen[obj] = true
+            record(obj, "Enabled", false)
+        elseif obj:IsA("PostEffect") then
+            fpsSeen[obj] = true
+            record(obj, "Enabled", false)
+        elseif obj:IsA("Sky") or obj:IsA("Atmosphere") or obj:IsA("Clouds") then
+            fpsSeen[obj] = true
+            record(obj, "Parent", nil)
+        end
+    end)
+end
+
+local function killAnimations(character)
+    if not FPS_BOOST_ENABLED or not character then return end
+    for _, d in next, character:GetDescendants() do
+        if d:IsA("Animator") then
+            pcall(function() d:Destroy() end)
+        end
+    end
+end
+
+local function setQuality(level)
+    pcall(function()
+        settings().Rendering.QualityLevel = level
+    end)
+end
+
+local function applyFpsBoost()
+    if FPS_BOOST_ENABLED then return end
+    FPS_BOOST_ENABLED = true
+
+    record(Lighting, "GlobalShadows", false)
+    record(Lighting, "FogEnd", 1000000)
+    record(Lighting, "ShadowSoftness", 0)
+    record(Lighting, "EnvironmentDiffuseScale", 0)
+    record(Lighting, "EnvironmentSpecularScale", 0)
+    pcall(function() Lighting.Technology = Enum.Technology.Voxel end)
+    setQuality(Enum.QualityLevel.Level01)
+
+    pcall(function()
+        local terrain = Workspace:FindFirstChildOfClass("Terrain")
+        if terrain then
+            terrain.Decoration = false
+        end
+    end)
+
+    for _, obj in next, Workspace:GetDescendants() do
+        stripInstance(obj)
+    end
+    for _, obj in next, Lighting:GetDescendants() do
+        stripInstance(obj)
+    end
+
+    for _, other in next, Players:GetPlayers() do
+        if other ~= Player and other.Character then
+            killAnimations(other.Character)
+        end
+    end
+
+    table.insert(fpsConnections, Workspace.DescendantAdded:Connect(stripInstance))
+    table.insert(fpsConnections, Lighting.DescendantAdded:Connect(stripInstance))
+    table.insert(fpsConnections, Players.PlayerAdded:Connect(function(other)
+        other.CharacterAdded:Connect(killAnimations)
+    end))
+    table.insert(fpsConnections, Player.CharacterAdded:Connect(function(character)
+        killAnimations(character)
+    end))
+end
+
+local function restoreFps()
+    FPS_BOOST_ENABLED = false
+
+    for _, connection in next, fpsConnections do
+        pcall(function() connection:Disconnect() end)
+    end
+    fpsConnections = {}
+
+    for i = #fpsRestores, 1, -1 do
+        local entry = fpsRestores[i]
+        pcall(function() entry.obj[entry.prop] = entry.value end)
+        fpsRestores[i] = nil
+    end
+
+    fpsSeen = setmetatable({}, { __mode = "k" })
+    setQuality(Enum.QualityLevel.Automatic)
+end
+
+local function setFpsBoost(enabled)
+    if enabled == FPS_BOOST_ENABLED then return end
+
+    if enabled then
+        applyFpsBoost()
+        setStatus("FPS BOOST ON")
+    else
+        restoreFps()
+        setStatus("FPS BOOST OFF")
+    end
+end
+
+local function onCharacter(character)
+    lastHandSwitch = 0
+    jumpShotPending = false
+    jumpShotToken = jumpShotToken + 1
+    setupAntiTravel()
+
+    character.ChildAdded:Connect(function(child)
+        if child.Name == "Ball" and child:IsA("BasePart") then
+            syncMaxPowerToServer(child)
+        end
+    end)
+end
+
+if Player.Character then
+    onCharacter(Player.Character)
+end
+
+table.insert(connections, Player.CharacterAdded:Connect(onCharacter))
+
+local teamsActive = false
+local lastTeamScan = 0
+
+local function refreshTeams()
+    local now = tick()
+    if now - lastTeamScan < 1 then return end
+    lastTeamScan = now
+
+    local firstTeam = nil
+    teamsActive = false
+
+    for _, p in next, Players:GetPlayers() do
+        local t = p.Team
+        if t and not p.Neutral then
+            if firstTeam == nil then
+                firstTeam = t
+            elseif t ~= firstTeam then
+                teamsActive = true
+                return
+            end
+        end
+    end
+end
+
+isOpponent = function(other)
+    if not TEAM_CHECK then return true end
+    refreshTeams()
+    if not teamsActive then return true end
+    if not Player.Team or not other.Team then return true end
+    return other.Team ~= Player.Team
+end
+
+local function getNearestPlayer(root)
+    local nearest = nil
+    local shortest = math.huge
+
+    for _, other in next, Players:GetPlayers() do
+        if other ~= Player and isOpponent(other) and other.Character then
+            local otherRoot = other.Character:FindFirstChild("HumanoidRootPart")
+            local otherHum = other.Character:FindFirstChildOfClass("Humanoid")
+
+            if otherRoot and otherHum and otherHum.Health > 0 then
+                local dist = (root.Position - otherRoot.Position).Magnitude
+                if dist < AUTO_BODY_MAX_DISTANCE and dist < shortest then
+                    shortest = dist
+                    nearest = otherRoot
+                end
+            end
+        end
+    end
+
+    return nearest, shortest
+end
+
+local function getThreatPoint(root)
+    local sum = Vector3.zero
+    local totalWeight = 0
+
+    for _, other in next, Players:GetPlayers() do
+        if other ~= Player and isOpponent(other) and other.Character then
+            local oRoot = other.Character:FindFirstChild("HumanoidRootPart")
+            local oHum = other.Character:FindFirstChildOfClass("Humanoid")
+
+            if oRoot and oHum and oHum.Health > 0 then
+                local dist = (root.Position - oRoot.Position).Magnitude
+                if dist < AUTO_BODY_MAX_DISTANCE then
+                    local w = 1 / (math.max(dist, 1) ^ 2)
+                    sum = sum + oRoot.Position * w
+                    totalWeight = totalWeight + w
+                end
+            end
+        end
+    end
+
+    if totalWeight == 0 then return nil end
+    return { Position = sum / totalWeight }
+end
+
+local function findHandPart(character, side)
+    local names = side == "Left"
+        and { "LeftHand", "LeftLowerArm", "LeftUpperArm", "Left Arm" }
+        or { "RightHand", "RightLowerArm", "RightUpperArm", "Right Arm" }
+
+    for _, name in next, names do
+        local part = character:FindFirstChild(name)
+        if part and part:IsA("BasePart") then
+            return part
+        end
+    end
+    return nil
+end
+
+local function getBallHandSide(character, ball)
+    local leftHand = findHandPart(character, "Left")
+    local rightHand = findHandPart(character, "Right")
+
+    if not leftHand or not rightHand then
+        return nil, nil, nil, nil
+    end
+
+    local dLeft = (ball.Position - leftHand.Position).Magnitude
+    local dRight = (ball.Position - rightHand.Position).Magnitude
+
+    if dLeft < dRight then
+        return "Left", dLeft, dRight, leftHand
+    else
+        return "Right", dLeft, dRight, rightHand
+    end
+end
+
+local function pressH()
+    task.spawn(function()
+        if keypress and keyrelease then
+            keypress(0x48)
+            task.wait(0.05)
+            keyrelease(0x48)
+        else
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.H, false, game)
+            task.wait(0.05)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.H, false, game)
+        end
+    end)
+end
+
+local function trySwitchHand(defender)
+    local now = tick()
+    if now - lastHandSwitch < HAND_SWITCH_COOLDOWN then return end
+
+    local character = Player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local ball = getHeldBall()
+    if not root or not ball then return end
+
+    local leftHand = findHandPart(character, "Left")
+    local rightHand = findHandPart(character, "Right")
+    if not leftHand or not rightHand then return end
+
+    local function flat(pos)
+        local d = pos - defender.Position
+        return Vector3.new(d.X, 0, d.Z).Magnitude
+    end
+
+    local dLeft = flat(leftHand.Position)
+    local dRight = flat(rightHand.Position)
+
+    local wantedSide
+    if dLeft > dRight + HAND_SWITCH_DISTANCE_MARGIN then
+        wantedSide = "Left"
+    elseif dRight > dLeft + HAND_SWITCH_DISTANCE_MARGIN then
+        wantedSide = "Right"
+    else
+        return
+    end
+
+    local currentSide = getBallHandSide(character, ball)
+    if not currentSide then return end
+    if INVERT_HAND_DETECTION then
+        currentSide = currentSide == "Left" and "Right" or "Left"
+    end
+
+    if currentSide ~= wantedSide then
+        lastHandSwitch = now
+        pressH()
+    end
+end
+
+local guardPoint = nil
+local savedWalkSpeed = nil
+local lastGuardMoveAt = 0
+local lastGuardTarget = nil
+local getNearestGoal
+
+local function updateGuard(dt, root, hum)
+    if getHeldBall() then
+        hum.WalkSpeed = savedWalkSpeed or 16
+        hum.AutoRotate = true
+        guardPoint = nil
+        lastGuardTarget = nil
+        return true
+    end
+
+    local holder, ball = getBallHolder()
+    local holderCharacter = holder and holder.Character
+    local holderRoot = holderCharacter and holderCharacter:FindFirstChild("HumanoidRootPart")
+
+    if not holderRoot or not ball then
+        guardPoint = nil
+        lastGuardTarget = nil
+        hum.WalkSpeed = savedWalkSpeed or 16
+        hum.AutoRotate = true
+        return false
+    end
+
+    local target = holderRoot.Position
+    local distance = (root.Position - target).Magnitude
+
+    guardPoint = target
+    hum.WalkSpeed = GUARD_WALK_SPEED
+    hum.AutoRotate = true
+
+    if not lastGuardTarget
+        or (lastGuardTarget - target).Magnitude > 2
+        or os.clock() - lastGuardMoveAt >= 0.2 then
+        lastGuardTarget = target
+        lastGuardMoveAt = os.clock()
+        hum:MoveTo(target)
+    end
+
+    local yGap = holderRoot.Position.Y - root.Position.Y
+    if yGap > GUARD_JUMP_HEIGHT and distance < 14 and hum.FloorMaterial ~= Enum.Material.Air then
+        hum.Jump = true
+    end
+
+    return true
+end
+
+local function setAutoGuard(enabled)
+    if enabled == AUTO_GUARD_ENABLED then return end
+    AUTO_GUARD_ENABLED = enabled
+
+    local character = Player.Character
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+
+    if enabled then
+        if hum then savedWalkSpeed = hum.WalkSpeed end
+        setStatus("GUARD ON")
+    else
+        guardPoint = nil
+        lastGuardTarget = nil
+        if hum then
+            hum.WalkSpeed = savedWalkSpeed or 16
+            hum.AutoRotate = true
+            if root then hum:MoveTo(root.Position) end
+        end
+        setStatus("READY")
+    end
+end
+
+local noclipConn = RunService.Stepped:Connect(function()
+    if not running or not NOCLIP_ENABLED then return end
+    local character = Player.Character
+    if not character then return end
+    for _, part in next, character:GetDescendants() do
+        if part:IsA("BasePart") then
+            part.CanCollide = false
+        end
+    end
+end)
+table.insert(connections, noclipConn)
+
+local movementConnection = RunService.RenderStepped:Connect(function(dt)
+    if not running then return end
+
+    local character = Player.Character
+    if not character then return end
+
+    local root = character:FindFirstChild("HumanoidRootPart")
+    local hum = character:FindFirstChildOfClass("Humanoid")
+    if not root or not hum or hum.Health <= 0 then return end
+
+    if SPEED_ENABLED then
+        hum.WalkSpeed = SPEED_VALUE
+    end
+
+    if JUMP_ENABLED then
+        pcall(function() hum.JumpHeight = JUMP_VALUE end)
+        pcall(function() hum.JumpPower  = JUMP_VALUE end)
+    end
+
+    if FLY_ENABLED then
+        local camera = Workspace.CurrentCamera
+        if camera then
+            local camCF = camera.CFrame
+            local camForward = camCF.LookVector
+            local camRight   = camCF.RightVector
+
+            local fwd   = UIS:IsKeyDown(Enum.KeyCode.W) and 1 or (UIS:IsKeyDown(Enum.KeyCode.S) and -1 or 0)
+            local right = UIS:IsKeyDown(Enum.KeyCode.D) and 1 or (UIS:IsKeyDown(Enum.KeyCode.A) and -1 or 0)
+            local up    = UIS:IsKeyDown(Enum.KeyCode.Space) and 1
+                       or (UIS:IsKeyDown(Enum.KeyCode.LeftControl) and -1 or 0)
+
+            local flyStep = math.min(FLY_SPEED, 100) * dt
+            local delta = (camForward * fwd + camRight * right) * flyStep
+                        + Vector3.new(0, up * flyStep * 0.6, 0)
+
+            if delta.Magnitude > 0.001 then
+                root.CFrame = root.CFrame + delta
+            end
+
+            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        end
+        return
+    end
+
+    local guarding = false
+    if AUTO_GUARD_ENABLED then
+        guarding = updateGuard(dt, root, hum)
+    end
+
+    if not AUTO_BODY_ENABLED then
+        if not guarding then hum.AutoRotate = true end
+        return
+    end
+
+    local threat = getThreatPoint(root)
+    if not threat then
+        if not guarding then hum.AutoRotate = true end
+        return
+    end
+
+    trySwitchHand(threat)
+
+    if guarding then return end
+
+    local awayDir = root.Position - threat.Position
+    awayDir = Vector3.new(awayDir.X, 0, awayDir.Z)
+    if awayDir.Magnitude < 0.1 then return end
+    awayDir = awayDir.Unit
+
+    local targetCFrame = CFrame.lookAt(root.Position, root.Position + awayDir)
+
+    local look = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+    if look.Magnitude < 0.01 then return end
+    look = look.Unit
+
+    local angleErr = math.acos(math.clamp(look:Dot(awayDir), -1, 1)) / math.pi
+    local speed = AUTO_BODY_BASE_SPEED + AUTO_BODY_BOOST * angleErr
+    local alpha = 1 - math.exp(-speed * dt)
+
+    local newCFrame = root.CFrame:Lerp(targetCFrame, alpha)
+    root.CFrame = CFrame.new(root.Position) * newCFrame.Rotation
+
+    hum.AutoRotate = false
+end)
+
+table.insert(connections, movementConnection)
+
+local function setAutoBody(enabled)
+    AUTO_BODY_ENABLED = enabled
+
+    local character = Player.Character
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    if hum then hum.AutoRotate = not enabled end
+
+    if enabled then
+        setStatus("AUTO BODY ON")
+    else
+        setStatus("READY")
+    end
+end
+
+local function setSpeed(enabled)
+    SPEED_ENABLED = enabled
+    local character = Player.Character
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    if not enabled and hum then
+        hum.WalkSpeed = savedWalkSpeed or 16
+    end
+end
+
+local function setJump(enabled)
+    JUMP_ENABLED = enabled
+    local character = Player.Character
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    if enabled then
+        pcall(function() savedJumpHeight = hum.JumpHeight end)
+        pcall(function() savedJumpPower  = hum.JumpPower  end)
+    else
+        if savedJumpHeight then pcall(function() hum.JumpHeight = savedJumpHeight end) end
+        if savedJumpPower  then pcall(function() hum.JumpPower  = savedJumpPower  end) end
+    end
+end
+
+local function setNoclip(enabled)
+    NOCLIP_ENABLED = enabled
+    if not enabled then
+        local character = Player.Character
+        if character then
+            for _, part in next, character:GetDescendants() do
+                if part:IsA("BasePart") then
+                    pcall(function() part.CanCollide = true end)
+                end
+            end
+        end
+    end
+end
+
+local function setFly(enabled)
+    FLY_ENABLED = enabled
+    if not enabled then
+        local character = Player.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if root then
+            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        end
+    end
+end
+
+local Goals = {}
+local GoalSet = {}
+
+local function addGoal(obj)
+    if not obj:IsA("BasePart") then return end
+    local valid = obj.Name == "Goal" or (obj.Name == "Part" and obj:FindFirstChild("Chaching"))
+    if valid and not GoalSet[obj] then
+        GoalSet[obj] = true
+        table.insert(Goals, obj)
+    end
+end
+
+for _, obj in next, Workspace:GetDescendants() do
+    addGoal(obj)
+end
+
+table.insert(connections,
+    Workspace.DescendantAdded:Connect(function(obj)
+        addGoal(obj)
+        if obj.Name == "Chaching" and obj.Parent then
+            addGoal(obj.Parent)
+        end
+    end)
+)
+
+function getNearestGoal(root)
+    local nearest = nil
+    local shortestDistance = math.huge
+
+    for i = #Goals, 1, -1 do
+        local goal = Goals[i]
+        if not goal.Parent then
+            GoalSet[goal] = nil
+            table.remove(Goals, i)
+        else
+            local distance = (root.Position - goal.Position).Magnitude
+            if distance < shortestDistance then
+                shortestDistance = distance
+                nearest = goal
+            end
+        end
+    end
+
+    return nearest, shortestDistance
+end
+
+local function trajectoryError(delta, power, gravity, time)
+    if time <= 0 then return math.huge end
+    local horizontalDistance = Vector3.new(delta.X, 0, delta.Z).Magnitude
+    local horizontalVelocity = horizontalDistance / time
+    local requiredVerticalVelocity = (delta.Y + 0.5 * gravity * time * time) / time
+    local adjustedVerticalVelocity = requiredVerticalVelocity - BASE_UPWARD_VELOCITY
+    return horizontalVelocity ^ 2 + adjustedVerticalVelocity ^ 2 - power ^ 2
+end
+
+local function getFlightTimes(delta, power)
+    local gravity = Workspace.Gravity
+    local roots = {}
+    local previousTime = MIN_FLIGHT_TIME
+    local previousError = trajectoryError(delta, power, gravity, previousTime)
+
+    for i = 1, ROOT_SAMPLES do
+        local currentTime = MIN_FLIGHT_TIME + (MAX_FLIGHT_TIME - MIN_FLIGHT_TIME) * (i / ROOT_SAMPLES)
+        local currentError = trajectoryError(delta, power, gravity, currentTime)
+
+        if previousError * currentError < 0 then
+            local low = previousTime
+            local high = currentTime
+            local lowError = previousError
+
+            for iteration = 1, 80 do
+                local middle = (low + high) / 2
+                local middleError = trajectoryError(delta, power, gravity, middle)
+                if lowError * middleError <= 0 then
+                    high = middle
+                else
+                    low = middle
+                    lowError = middleError
+                end
+            end
+
+            local root = (low + high) / 2
+            if #roots == 0 or math.abs(root - roots[#roots]) > 0.01 then
+                table.insert(roots, root)
+            end
+        end
+
+        previousTime = currentTime
+        previousError = currentError
+    end
+
+    return roots
+end
+
+local function calculateArc(rootPosition, goalPosition, power)
+    if power <= 0 then return nil end
+    local gravity = Workspace.Gravity
+    local direction = goalPosition - rootPosition
+    if direction.Magnitude < 0.001 then return nil end
+    direction = direction.Unit
+
+    for iteration = 1, 16 do
+        local launchPosition = rootPosition + direction * LAUNCH_OFFSET
+        local delta = goalPosition - launchPosition
+        local roots = getFlightTimes(delta, power)
+        if #roots == 0 then return nil end
+
+        local flightTime = ARC_STYLE == "high" and roots[#roots] or roots[1]
+        local requiredVelocity = delta / flightTime + Vector3.new(0, 0.5 * gravity * flightTime, 0)
+        local adjustedDirection = (requiredVelocity - Vector3.new(0, BASE_UPWARD_VELOCITY, 0)) / power
+
+        if adjustedDirection.Magnitude < 0.001 then return nil end
+        direction = adjustedDirection.Unit
+    end
+
+    local launchPosition = rootPosition + direction * LAUNCH_OFFSET
+    local launchVelocity = direction * power + Vector3.new(0, BASE_UPWARD_VELOCITY, 0)
+    local delta = goalPosition - launchPosition
+    local roots = getFlightTimes(delta, power)
+
+    if #roots == 0 then return nil end
+
+    local flightTime = ARC_STYLE == "high" and roots[#roots] or roots[1]
+    local predictedPosition = launchPosition + launchVelocity * flightTime - Vector3.new(0, 0.5 * gravity * flightTime ^ 2, 0)
+    local missDistance = (goalPosition - predictedPosition).Magnitude
+    local horizontalSpeed = Vector3.new(launchVelocity.X, 0, launchVelocity.Z).Magnitude
+    local angle = math.deg(math.atan2(launchVelocity.Y, math.max(horizontalSpeed, 0.001)))
+
+    return {
+        Position = launchPosition,
+        Velocity = launchVelocity,
+        FlightTime = flightTime,
+        Angle = angle,
+        MissDistance = missDistance
+    }
+end
+
+local function shootAtGoal()
+    if cooldown or not running then return end
+    markShotFired()
+
+    local character = Player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local ball = getHeldBall()
+
+    if not humanoid or humanoid.Health <= 0 or not root then
+        setStatus("UNAVAILABLE")
+        return
+    end
+
+    if not ball then
+        setStatus("NO BALL")
+        return
+    end
+
+    local remote = ball:FindFirstChild("ShootRequest")
+    if not remote or not remote:IsA("RemoteEvent") then
+        setStatus("REMOTE MISSING")
+        return
+    end
+
+    local power = getPower()
+    if not power then
+        setStatus("NO POWER")
+        return
+    end
+
+    local goal = getNearestGoal(root)
+    if not goal then
+        setStatus("NO GOAL")
+        return
+    end
+
+    local targetPosition = goal.Position + GOAL_OFFSET
+
+    if LEGIT_SHOTS_ENABLED then
+        local randomMode = math.random(1, 100)
+        if randomMode <= 20 then
+            targetPosition = targetPosition + Vector3.new(math.random(-3, 3), math.random(1, 3), math.random(-2, 2))
+        elseif randomMode <= 50 then
+            targetPosition = targetPosition + Vector3.new(math.random(-2, 2), math.random(-1, 1), math.random(-2, 2))
+        elseif randomMode <= 80 then
+            targetPosition = targetPosition + Vector3.new(math.random(-1, 1), math.random(-0.5, 0.5), math.random(-1, 1))
+        end
+    end
+
+    local solution = calculateArc(root.Position, targetPosition, power)
+
+    if not solution then
+        setStatus("NO VALID ARC")
+        return
+    end
+
+    local allowedMiss = LEGIT_SHOTS_ENABLED and 4 or 0.3
+
+    if solution.MissDistance > allowedMiss then
+        setStatus("INACCURATE")
+        return
+    end
+
+    cooldown = true
+
+    local success, err = pcall(function()
+        remote:FireServer(solution.Position, solution.Velocity)
+    end)
+
+    if success then
+        setStatus("SHOT SENT")
+    else
+        setStatus("REQUEST FAILED")
+    end
+
+    task.delay(0.5, function()
+        cooldown = false
+    end)
+end
+
+local function scheduleJumpShot()
+    if not JUMP_SHOT_ENABLED then return end
+    jumpShotToken = jumpShotToken + 1
+    local token = jumpShotToken
+    jumpShotPending = true
+    task.delay(JUMP_SHOT_DELAY, function()
+        if not running or not JUMP_SHOT_ENABLED then return end
+        if token ~= jumpShotToken then return end
+        if not jumpShotPending then return end
+        jumpShotPending = false
+        shootAtGoal()
+    end)
+end
+
+local jumpConn = UIS.JumpRequest:Connect(function()
+    scheduleJumpShot()
+end)
+table.insert(connections, jumpConn)
+
+local stateConn = RunService.Stepped:Connect(function()
+    local character = Player.Character
+    if not character then return end
+    local hum = character:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    if hum:GetState() == Enum.HumanoidStateType.Jumping and not jumpShotPending then
+        scheduleJumpShot()
+    end
+end)
+table.insert(connections, stateConn)
+
+local HttpService   = game:GetService("HttpService")
+local CFG_INDEX     = "aural_hoopz_index.json"
+local CFG_PREFIX    = "aural_hoopz_"
+local CFG_SUFFIX    = ".json"
+local CFG_AUTOLOAD  = "default"
+
+local cfgDefaults = {
+    LegitShots     = false,
+    MaxPower       = false,
+    JumpShot       = false,
+    JumpShotDelay  = 0.32,
+    AutoBody       = false,
+    SpeedHack      = false,
+    SpeedValue     = 30,
+    HighJump       = false,
+    JumpValue      = 50,
+    Noclip         = false,
+    Fly            = false,
+    FlySpeed       = 40,
+    AutoGuard      = false,
+    AntiTravel     = false,
+    FpsBooster     = false,
+}
+
+local function getConfigNames()
+    local raw
+    local ok = pcall(function() raw = readfile(CFG_INDEX) end)
+    if not ok or not raw or raw == "" then return {} end
+    local tbl
+    local ok2 = pcall(function() tbl = HttpService:JSONDecode(raw) end)
+    if not ok2 or type(tbl) ~= "table" then return {} end
+    return tbl
+end
+
+local function saveConfigNames(names)
+    local encoded
+    local ok = pcall(function() encoded = HttpService:JSONEncode(names) end)
+    if ok and encoded then pcall(function() writefile(CFG_INDEX, encoded) end) end
+end
+
+local function cfgFileName(name)
+    return CFG_PREFIX .. name .. CFG_SUFFIX
+end
+
+local function readConfigByName(name)
+    local raw
+    local ok = pcall(function() raw = readfile(cfgFileName(name)) end)
+    if not ok or not raw or raw == "" then return nil end
+    local tbl
+    local ok2 = pcall(function() tbl = HttpService:JSONDecode(raw) end)
+    if not ok2 or type(tbl) ~= "table" then return nil end
+    for k, v in next, cfgDefaults do
+        if tbl[k] == nil then tbl[k] = v end
+    end
+    return tbl
+end
+
+local function writeConfigByName(name, data)
+    local encoded
+    local ok = pcall(function() encoded = HttpService:JSONEncode(data) end)
+    if ok and encoded then
+        pcall(function() writefile(cfgFileName(name), encoded) end)
+        local names = getConfigNames()
+        local found = false
+        for _, n in next, names do if n == name then found = true break end end
+        if not found then
+            table.insert(names, name)
+            saveConfigNames(names)
+        end
+    end
+end
+
+local function deleteConfigByName(name)
+    pcall(function() delfile(cfgFileName(name)) end)
+    local names = getConfigNames()
+    for i, n in next, names do
+        if n == name then table.remove(names, i) break end
+    end
+    saveConfigNames(names)
+end
+
+local cfg = readConfigByName(CFG_AUTOLOAD) or (function()
+    local t = {}
+    for k, v in next, cfgDefaults do t[k] = v end
+    return t
+end)()
+
+LEGIT_SHOTS_ENABLED = cfg.LegitShots
+MAX_POWER_ENABLED   = cfg.MaxPower
+JUMP_SHOT_ENABLED   = cfg.JumpShot
+JUMP_SHOT_DELAY     = cfg.JumpShotDelay
+SPEED_VALUE         = cfg.SpeedValue
+JUMP_VALUE          = cfg.JumpValue
+FLY_SPEED           = cfg.FlySpeed
+
+local Window = Blossom.new({ Title = "Aural Hub", Script = "auralphenom.lua", Build = "basketball" })
+
+local ShootTab    = Window:Tab({ Name = "Shoot",    Icon = "target" })
+local MoveTab     = Window:Tab({ Name = "Movement", Icon = "zap"    })
+local SettingsTab = Window:Tab({ Name = "Settings", Icon = "gear"   })
+
+local ShootSection  = ShootTab:Section({ Name = "Shot",   Icon = "target",    Side = 1 })
+local ShootSection2 = ShootTab:Section({ Name = "Tuning", Icon = "sliders",   Side = 2 })
+
+ShootSection:Button({ Name = "Shoot at Goal", Callback = function()
+    shootAtGoal()
+end })
+ShootSection:Divider()
+ShootSection:Toggle({ Name = "Legit Shots", Default = cfg.LegitShots, Keybind = Enum.KeyCode.RightShift, Callback = function(state)
+    LEGIT_SHOTS_ENABLED = state
+    cfg.LegitShots = state
+end })
+ShootSection:Toggle({ Name = "Max Power", Default = cfg.MaxPower, Callback = function(state)
+    MAX_POWER_ENABLED = state
+    cfg.MaxPower = state
+    if state then
+        local ball = getHeldBall()
+        if ball then syncMaxPowerToServer(ball) end
+    end
+end })
+ShootSection:Toggle({ Name = "Jump Shot", Default = cfg.JumpShot, Callback = function(state)
+    JUMP_SHOT_ENABLED = state
+    cfg.JumpShot = state
+    if not state then
+        jumpShotPending = false
+        jumpShotToken = jumpShotToken + 1
+    end
+end })
+
+ShootSection2:Slider({ Name = "Jump Shot Delay", Min = 0.05, Max = 1.5, Default = cfg.JumpShotDelay, Decimals = 2, Suffix = "s", Callback = function(value)
+    JUMP_SHOT_DELAY = value
+    cfg.JumpShotDelay = value
+end })
+
+local BodySection    = MoveTab:Section({ Name = "Body",         Icon = "smile",     Side = 1 })
+local GuardSection   = MoveTab:Section({ Name = "Guard",        Icon = "shield",    Side = 2 })
+local SpeedSection   = MoveTab:Section({ Name = "Speed",        Icon = "zap",       Side = 1 })
+local JumpSection    = MoveTab:Section({ Name = "Jump",         Icon = "arrow-up",  Side = 2 })
+local NoclipSection  = MoveTab:Section({ Name = "Noclip / Fly", Icon = "wind",      Side = 1 })
+local TravelSection  = MoveTab:Section({ Name = "Anti-Travel",  Icon = "globe",     Side = 2 })
+
+BodySection:Toggle({ Name = "Auto Body", Default = cfg.AutoBody, Keybind = Enum.KeyCode.B, Callback = function(state)
+    setAutoBody(state)
+    cfg.AutoBody = state
+end })
+BodySection:Button({ Name = "Manual Hand Switch", Callback = function()
+    pressH()
+end })
+
+GuardSection:Toggle({ Name = "Auto Guard", Default = cfg.AutoGuard, Keybind = Enum.KeyCode.Z, Callback = function(state)
+    setAutoGuard(state)
+    cfg.AutoGuard = state
+end })
+
+SpeedSection:Toggle({ Name = "Speed Hack", Default = cfg.SpeedHack, Callback = function(state)
+    setSpeed(state)
+    cfg.SpeedHack = state
+end })
+SpeedSection:Slider({ Name = "Speed Value", Min = 16, Max = 100, Default = cfg.SpeedValue, Decimals = 0, Suffix = " stds/s", Callback = function(value)
+    SPEED_VALUE = value
+    cfg.SpeedValue = value
+end })
+
+JumpSection:Toggle({ Name = "High Jump", Default = cfg.HighJump, Callback = function(state)
+    setJump(state)
+    cfg.HighJump = state
+end })
+JumpSection:Slider({ Name = "Jump Height", Min = 7, Max = 200, Default = cfg.JumpValue, Decimals = 0, Suffix = " stds", Callback = function(value)
+    JUMP_VALUE = value
+    cfg.JumpValue = value
+end })
+
+NoclipSection:Toggle({ Name = "Noclip", Default = cfg.Noclip, Keybind = Enum.KeyCode.N, Callback = function(state)
+    setNoclip(state)
+    cfg.Noclip = state
+end })
+NoclipSection:Toggle({ Name = "Fly", Default = cfg.Fly, Keybind = Enum.KeyCode.F, Callback = function(state)
+    setFly(state)
+    cfg.Fly = state
+end })
+NoclipSection:Slider({ Name = "Fly Speed", Min = 10, Max = 150, Default = cfg.FlySpeed, Decimals = 0, Suffix = " stds/s", Callback = function(value)
+    FLY_SPEED = value
+    cfg.FlySpeed = value
+end })
+
+TravelSection:Toggle({ Name = "Enabled", Default = cfg.AntiTravel, Keybind = Enum.KeyCode.F10, Callback = function(state)
+    ANTI_TRAVEL_ENABLED = state
+    cfg.AntiTravel = state
+    setupAntiTravel()
+    setStatus(state and "ANTI-TRAVEL ENABLED" or "ANTI-TRAVEL DISABLED")
+end })
+
+local CfgSection = SettingsTab:Section({ Name = "Config",      Icon = "save", Side = 1 })
+local FpsSection = SettingsTab:Section({ Name = "Performance", Icon = "gear", Side = 2 })
+
+FpsSection:Toggle({ Name = "FPS Booster", Default = cfg.FpsBooster, Callback = function(state)
+    setFpsBoost(state)
+    cfg.FpsBooster = state
+end })
+
+local function applyConfig(loaded)
+    cfg = loaded
+    LEGIT_SHOTS_ENABLED = cfg.LegitShots
+    MAX_POWER_ENABLED   = cfg.MaxPower
+    JUMP_SHOT_ENABLED   = cfg.JumpShot
+    JUMP_SHOT_DELAY     = cfg.JumpShotDelay
+    SPEED_VALUE         = cfg.SpeedValue
+    JUMP_VALUE          = cfg.JumpValue
+    FLY_SPEED           = cfg.FlySpeed
+    setSpeed(cfg.SpeedHack)
+    setJump(cfg.HighJump)
+    setNoclip(cfg.Noclip)
+    setFly(cfg.Fly)
+    setAutoBody(cfg.AutoBody)
+    setAutoGuard(cfg.AutoGuard)
+    setFpsBoost(cfg.FpsBooster)
+    ANTI_TRAVEL_ENABLED = cfg.AntiTravel
+    setupAntiTravel()
+end
+
+local cfgDropdown = nil
+local selectedCfgName = nil
+
+local function refreshDropdown()
+    if not cfgDropdown then return end
+    local names = getConfigNames()
+    if #names == 0 then names = { "(none)" } end
+    cfgDropdown:SetOptions(names)
+end
+
+local CFG_SLOTS = { "default", "slot2", "slot3", "slot4", "slot5" }
+selectedCfgName = "default"
+
+cfgDropdown = CfgSection:Dropdown({
+    Name     = "Config Slot",
+    Options  = (function()
+        local seen   = {}
+        local merged = {}
+        for _, s in next, CFG_SLOTS do
+            seen[s] = true
+            table.insert(merged, s)
+        end
+        for _, n in next, getConfigNames() do
+            if not seen[n] then
+                seen[n] = true
+                table.insert(merged, n)
+            end
+        end
+        return #merged > 0 and merged or {"default"}
+    end)(),
+    Default  = "default",
+    Callback = function(value)
+        selectedCfgName = value
+    end,
+})
+
+CfgSection:Button({ Name = "Save to Slot", Callback = function()
+    local name = selectedCfgName or "default"
+    writeConfigByName(name, cfg)
+    local seen   = {}
+    local merged = {}
+    for _, s in next, CFG_SLOTS do
+        seen[s] = true
+        table.insert(merged, s)
+    end
+    for _, n in next, getConfigNames() do
+        if not seen[n] then
+            seen[n] = true
+            table.insert(merged, n)
+        end
+    end
+    if #merged == 0 then merged = {"default"} end
+    cfgDropdown:SetOptions(merged)
+    setStatus("SAVED: " .. name)
+end })
+
+CfgSection:Button({ Name = "Load Slot", Callback = function()
+    local name = selectedCfgName
+    if not name then setStatus("SELECT A SLOT") return end
+    local loaded = readConfigByName(name)
+    if not loaded then setStatus("SLOT EMPTY: " .. name) return end
+    applyConfig(loaded)
+    setStatus("LOADED: " .. name)
+end })
+
+CfgSection:Button({ Name = "Delete Slot", Callback = function()
+    local name = selectedCfgName
+    if not name or name == "default" then setStatus("CANT DELETE DEFAULT") return end
+    deleteConfigByName(name)
+    selectedCfgName = "default"
+    local seen   = {}
+    local merged = {}
+    for _, s in next, CFG_SLOTS do
+        seen[s] = true
+        table.insert(merged, s)
+    end
+    for _, n in next, getConfigNames() do
+        if not seen[n] then
+            seen[n] = true
+            table.insert(merged, n)
+        end
+    end
+    if #merged == 0 then merged = {"default"} end
+    cfgDropdown:SetOptions(merged)
+    setStatus("DELETED: " .. name)
+end })
+
+task.defer(function()
+    if cfg.AutoBody    then setAutoBody(true)   end
+    if cfg.SpeedHack   then setSpeed(true)       end
+    if cfg.HighJump    then setJump(true)        end
+    if cfg.Noclip      then setNoclip(true)      end
+    if cfg.Fly         then setFly(true)         end
+    if cfg.AutoGuard   then setAutoGuard(true)   end
+    if cfg.FpsBooster  then setFpsBoost(true)    end
+    if cfg.AntiTravel  then
+        ANTI_TRAVEL_ENABLED = true
+        setupAntiTravel()
+    end
+end)
+
+local function cleanup()
+    if not running then return end
+    running = false
+
+    for _, connection in next, connections do
+        connection:Disconnect()
+    end
+
+    if Blossom then
+        pcall(function() Window:Destroy() end)
+    end
+
+    restoreFps()
+
+    local character = Player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.AutoRotate = true
+        if savedWalkSpeed  then hum.WalkSpeed = savedWalkSpeed end
+        if savedJumpHeight then pcall(function() hum.JumpHeight = savedJumpHeight end) end
+        if savedJumpPower  then pcall(function() hum.JumpPower  = savedJumpPower  end) end
+    end
+    if NOCLIP_ENABLED and character then
+        for _, part in next, character:GetDescendants() do
+            if part:IsA("BasePart") then
+                pcall(function() part.CanCollide = true end)
+            end
+        end
+    end
+    if root then
+        root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+    end
+    SPEED_ENABLED = false
+    JUMP_ENABLED = false
+    NOCLIP_ENABLED = false
+    FLY_ENABLED = false
+
+    if _G.__moscowCleanup == cleanup then
+        _G.__moscowCleanup = nil
+    end
+end
+
+_G.__moscowCleanup = cleanup
+
+setFpsBoost(false)
