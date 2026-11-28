@@ -510,17 +510,34 @@ local function getBallHandSide(character, ball)
     end
 end
 
+local handSwitchButtonRef = nil
+
 local function pressH()
     task.spawn(function()
+        -- Try PC keypress first
         if keypress and keyrelease then
             keypress(0x48)
             task.wait(0.05)
             keyrelease(0x48)
-        else
-            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.H, false, game)
-            task.wait(0.05)
-            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.H, false, game)
+            return
         end
+
+        -- Mobile: tap the hand switch button via SendTouchEvent if we have a ref
+        if handSwitchButtonRef and handSwitchButtonRef.Parent then
+            local abs = handSwitchButtonRef.AbsolutePosition
+            local size = handSwitchButtonRef.AbsoluteSize
+            local tapX = abs.X + size.X / 2
+            local tapY = abs.Y + size.Y / 2
+            VirtualInputManager:SendTouchEvent(0, Vector2.new(tapX, tapY), true)
+            task.wait(0.05)
+            VirtualInputManager:SendTouchEvent(0, Vector2.new(tapX, tapY), false)
+            return
+        end
+
+        -- Fallback: SendKeyEvent (PC executors without keypress)
+        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.H, false, game)
+        task.wait(0.05)
+        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.H, false, game)
     end)
 end
 
@@ -1143,6 +1160,65 @@ SPEED_VALUE         = cfg.SpeedValue
 JUMP_VALUE          = cfg.JumpValue
 FLY_SPEED           = cfg.FlySpeed
 
+-- Mobile shoot button: floating tap target that fires shootAtGoal() via SendTouchEvent
+-- Visible only when UIS.TouchEnabled is true (mobile device)
+local mobileShootGui = nil
+local mobileShootButtonFrame = nil
+
+local function buildMobileShootButton()
+    if not UIS.TouchEnabled then return end
+
+    mobileShootGui = Instance.new("ScreenGui")
+    mobileShootGui.Name = "MobileShootOverlay"
+    mobileShootGui.ResetOnSpawn = false
+    mobileShootGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    mobileShootGui.IgnoreGuiInset = true
+    mobileShootGui.Parent = PlayerGui
+
+    local btn = Instance.new("TextButton")
+    btn.Name = "ShootBtn"
+    btn.Size = UDim2.new(0, 80, 0, 80)
+    btn.Position = UDim2.new(1, -100, 1, -120)   -- bottom-right, above jump button
+    btn.AnchorPoint = Vector2.new(0, 0)
+    btn.BackgroundColor3 = Color3.fromRGB(220, 60, 60)
+    btn.BackgroundTransparency = 0.15
+    btn.Text = "🏀"
+    btn.TextScaled = true
+    btn.Font = Enum.Font.GothamBold
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.AutoButtonColor = true
+    btn.Parent = mobileShootGui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(1, 0)
+    corner.Parent = btn
+
+    mobileShootButtonFrame = btn
+
+    -- Fire shootAtGoal() via SendTouchEvent passthrough on tap
+    -- Using Activated (fires on tap-release) so it doesn't interfere with hold gestures
+    btn.Activated:Connect(function()
+        -- Tap the button's center via SendTouchEvent so the input chain is consistent
+        local abs = btn.AbsolutePosition
+        local sz  = btn.AbsoluteSize
+        local cx  = abs.X + sz.X / 2
+        local cy  = abs.Y + sz.Y / 2
+        VirtualInputManager:SendTouchEvent(1, Vector2.new(cx, cy), true)
+        task.wait(0.04)
+        VirtualInputManager:SendTouchEvent(1, Vector2.new(cx, cy), false)
+        shootAtGoal()
+    end)
+
+    table.insert(connections, PlayerGui.ChildRemoved:Connect(function(child)
+        if child == mobileShootGui then
+            mobileShootGui = nil
+            mobileShootButtonFrame = nil
+        end
+    end))
+end
+
+task.defer(buildMobileShootButton)
+
 local Window = Blossom.new({ Title = "Aural Hub", Script = "auralphenom.lua", Build = "basketball" })
 
 local ShootTab    = Window:Tab({ Name = "Shoot",    Icon = "target" })
@@ -1193,9 +1269,29 @@ BodySection:Toggle({ Name = "Auto Body", Default = cfg.AutoBody, Keybind = Enum.
     setAutoBody(state)
     cfg.AutoBody = state
 end })
-BodySection:Button({ Name = "Manual Hand Switch", Callback = function()
+local handSwitchBtn = BodySection:Button({ Name = "Manual Hand Switch", Callback = function()
     pressH()
 end })
+-- Store a ref to the button's GuiObject so mobile pressH() can tap it
+task.defer(function()
+    -- Blossom buttons expose their frame via .Frame or the returned object itself
+    if handSwitchBtn then
+        local frame = handSwitchBtn.Frame or handSwitchBtn
+        if typeof(frame) == "Instance" and frame:IsA("GuiObject") then
+            handSwitchButtonRef = frame
+        else
+            -- Walk PlayerGui to find the button by name as fallback
+            task.delay(1, function()
+                for _, gui in next, PlayerGui:GetDescendants() do
+                    if gui:IsA("TextButton") and gui.Text == "Manual Hand Switch" then
+                        handSwitchButtonRef = gui
+                        break
+                    end
+                end
+            end)
+        end
+    end
+end)
 
 GuardSection:Toggle({ Name = "Auto Guard", Default = cfg.AutoGuard, Keybind = Enum.KeyCode.Z, Callback = function(state)
     setAutoGuard(state)
@@ -1379,6 +1475,12 @@ local function cleanup()
 
     if Blossom then
         pcall(function() Window:Destroy() end)
+    end
+
+    if mobileShootGui then
+        pcall(function() mobileShootGui:Destroy() end)
+        mobileShootGui = nil
+        mobileShootButtonFrame = nil
     end
 
     restoreFps()
