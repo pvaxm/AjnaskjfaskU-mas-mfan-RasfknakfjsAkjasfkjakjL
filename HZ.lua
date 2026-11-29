@@ -1,5 +1,27 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
 
+if not LPH_OBFUSCATED then
+    function LPH_ENCSTR(value, ...)
+        return value
+    end
+
+    function LPH_ENCNUM(value, ...)
+        return value
+    end
+
+    function LPH_REWRITE(value, ...)
+        return value
+    end
+
+    function LPH_ENCBUF(value, ...)
+        return value
+    end
+
+    function LPH_NO_VIRTUALIZE(callback, ...)
+        return callback
+    end
+end
+
 if not getgenv then getfenv().getgenv = function() return _G end end
 if getgenv().aural then
     game:GetService("Players").LocalPlayer:Kick("please do not execute twice, this will break aural.")
@@ -74,7 +96,6 @@ for _, actor in pairs(getactors()) do
 	]=])
 end
 
-
 local AuralV2 = (function()
 
 local Players = game:GetService("Players")
@@ -86,7 +107,7 @@ local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
 local LucideIcons = {}
 pcall(function()
-	local src = game:HttpGet("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/src/Icons.lua")
+	local src = game:HttpGet(LPH_ENCSTR("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/src/Icons.lua"))
 	local fn = loadstring(src)
 	if type(fn) == "function" then
 		local ok2, result = pcall(fn)
@@ -94,13 +115,13 @@ pcall(function()
 	end
 end)
 
-local AuralV2 = { Name = "Aural V2", Version = "2.6.0", Debug = false }
+local AuralV2 = { Name = LPH_ENCSTR("Aural V2"), Version = "2.6.0", Debug = false }
 
 local function debugLog(...)
-	if AuralV2.Debug then print("[Aural V2]", ...) end
+	if AuralV2.Debug then print(LPH_ENCSTR("[Aural V2]"), ...) end
 end
 
-AuralV2.LogoAsset = "rbxassetid://98317435813811"
+AuralV2.LogoAsset = LPH_ENCSTR("rbxassetid://98317435813811")
 
 local atan2 = math.atan2 or function(y, x)
 	if x > 0 then return math.atan(y / x) end
@@ -563,7 +584,7 @@ local function buildIcon(parent, name, size, color, sw, accent)
 
 	function b.ring(cx, cy, r, w)
 		local width = w or sw
-		local d = 2 * (r - width / 2) / 24
+		local d = 2 * (r - width / 2) / LPH_ENCNUM(24)
 		local f = create("Frame", {
 			BackgroundTransparency = 1, BorderSizePixel = 0,
 			AnchorPoint = Vector2.new(0.5, 0.5),
@@ -582,7 +603,7 @@ local function buildIcon(parent, name, size, color, sw, accent)
 		local f = create("Frame", {
 			BackgroundColor3 = c or color, BorderSizePixel = 0,
 			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale((x1 + x2) / 48, (y1 + y2) / 48),
+			Position = UDim2.fromScale(LPH_REWRITE(x1 + x2, "strong") / LPH_ENCNUM(48), LPH_REWRITE(y1 + y2, "strong") / LPH_ENCNUM(48)),
 			Size = UDim2.fromScale(len / 24, width / 24),
 			Rotation = math.deg(atan2(dy, dx)), ZIndex = z or 1, Parent = holder,
 		})
@@ -11002,11 +11023,11 @@ do
         if not char then return end
         createMagnetHitbox(char)
         if magnetConnection then magnetConnection:Disconnect(); magnetConnection = nil end
-        magnetConnection = RunService.Heartbeat:Connect(function()
+        magnetConnection = RunService.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function()
             if not s.Ball.BallMags then return end
             local character = LocalPlayer.Character
             if character and not character:FindFirstChild("FatalMagnet") then createMagnetHitbox(character) end
-        end)
+        end))
     end
 
     function disableMagnet()
@@ -11405,7 +11426,7 @@ function enableReach()
 
     if reachConnection then reachConnection:Disconnect(); reachConnection = nil end
 
-    reachConnection = RunService.Heartbeat:Connect(function()
+    reachConnection = RunService.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function()
 
         if not s.Ball.BallReach and not s.Ball.BallReachVisualizer then
 
@@ -11427,7 +11448,7 @@ function enableReach()
 
         end
 
-    end)
+    end))
 
 end
 
@@ -11451,7 +11472,7 @@ end
 
 do
     local LastTouch = 0
-    J:Connect(RunService.Heartbeat, function()
+    J:Connect(RunService.Heartbeat, LPH_NO_VIRTUALIZE(function()
         if not s.AnklesReach.Enabled then return end
         if type(firetouchinterest) ~= "function" then return end
         local char = LocalPlayer.Character
@@ -11472,7 +11493,7 @@ do
                 end
             end
         end
-    end, "AnklesReach")
+    end), "AnklesReach")
 end
 
 do
@@ -11724,7 +11745,7 @@ do
         end)
     end
 
-    local function step()
+    local step = LPH_NO_VIRTUALIZE(function()
         if not AR.Enabled then state.Status = "OFF"; return end
         local char = LocalPlayer.Character
         if not char then state.Status = "NO CHARACTER"; return end
@@ -11761,10 +11782,10 @@ do
         end
         state.Status = string.format("%s / %.0fHZ / %.1fSTUDS / %.0fMS",
             string.upper(profile.mode), profile.rate, dist or 0, profile.ping)
-    end
+    end)
 
     AR._Step = step
-    J:Connect(RunService.Heartbeat, function() pcall(step) end, "AntiReach")
+    J:Connect(RunService.Heartbeat, LPH_NO_VIRTUALIZE(function() pcall(step) end), "AntiReach")
 end
 
 do
@@ -11870,7 +11891,7 @@ do
         return crab.Unit, "BODYING"
     end
 
-    local function step(dt)
+    local step = LPH_NO_VIRTUALIZE(function(dt)
         if not MX.Enabled then st.BodyStatus = "OFF"; return end
         local char = LocalPlayer.Character
         local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -11894,10 +11915,10 @@ do
                 st.BodyStatus = "HOLDING"
             end
         end
-    end
+    end)
 
     MX._Step = step
-    J:Connect(RunService.RenderStepped, function(dt) pcall(step, dt) end, "AutoMixBody")
+    J:Connect(RunService.RenderStepped, LPH_NO_VIRTUALIZE(function(dt) pcall(step, dt) end), "AutoMixBody")
 end
 do
     local function sanitizeAlias(v)
@@ -11925,14 +11946,14 @@ do
         end
     end
 
-    J:Connect(RunService.Heartbeat, function()
+    J:Connect(RunService.Heartbeat, LPH_NO_VIRTUALIZE(function()
         if not s.LocalAnonymizer.Enabled then return end
         local alias = sanitizeAlias(s.LocalAnonymizer.Alias)
         if LocalPlayer:GetAttribute("DisguiseName") ~= alias then
             pcall(function() LocalPlayer:SetAttribute("DisguiseName", alias) end)
         end
         refreshNameTag()
-    end, "LocalAnonymizer")
+    end), "LocalAnonymizer")
 
     s.LocalAnonymizer._Set = function(enabled, alias)
         s.LocalAnonymizer.Enabled = enabled == true
@@ -11976,9 +11997,9 @@ do
     end
 
     CT._Apply = apply
-    J:Connect(RunService.Heartbeat, function()
+    J:Connect(RunService.Heartbeat, LPH_NO_VIRTUALIZE(function()
         if CT.Enabled and LocalPlayer:GetAttribute("ClanTag") ~= CT.Tag then apply() end
-    end, "ClanTagWatch")
+    end), "ClanTagWatch")
     if CT.Enabled then apply() end
 end
 
@@ -12028,14 +12049,14 @@ do
     end
 
     Badges._Apply = apply
-    J:Connect(RunService.RenderStepped, function()
+    J:Connect(RunService.RenderStepped, LPH_NO_VIRTUALIZE(function()
         local any = false
         for k, v in pairs(Badges) do
             if k ~= "CustomIds" and v == true then any = true; break end
         end
         if not any and #Badges.CustomIds == 0 then return end
         apply()
-    end, "LogoBadges")
+    end), "LogoBadges")
 end
 
 do
@@ -12163,11 +12184,11 @@ do
         end
     end
 
-    J:Connect(RunService.RenderStepped, function()
+    J:Connect(RunService.RenderStepped, LPH_NO_VIRTUALIZE(function()
         if W.Enabled then
             apply()
         end
-    end, "WalletSpoof")
+    end), "WalletSpoof")
 end
 
 do
@@ -12369,13 +12390,13 @@ do
         end
     end
 
-    J:Connect(RunService.Heartbeat, function()
+    J:Connect(RunService.Heartbeat, LPH_NO_VIRTUALIZE(function()
         if not s.TrailChanger.Enabled then return end
         local now = os.clock()
         if now - trailRuntime.LastUpdate < 1 / 30 then return end
         trailRuntime.LastUpdate = now
         updateLocalTrail()
-    end, "AuralBallTrailFlight")
+    end), "AuralBallTrailFlight")
 end
 
     autoDunkTask = nil
@@ -12543,10 +12564,10 @@ do
     end
 
     local lastHadBall = 0
-RunService.Heartbeat:Connect(function()
+RunService.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function()
     local c = LocalPlayer.Character
     if c and c:FindFirstChild("Basketball") then lastHadBall = os.clock() end
-end)
+end))
 
 local function isMine(parent)
     local char = LocalPlayer.Character
@@ -12718,7 +12739,7 @@ do
     end
 
     local acc = 0
-    J:Connect(RunService.Heartbeat, function(dt)
+    J:Connect(RunService.Heartbeat, LPH_NO_VIRTUALIZE(function(dt)
         acc += dt
         if acc < 0.5 then return end
         acc = 0
@@ -12738,7 +12759,7 @@ do
             auraRuntime.CheckAt = now
             ForceBodyAuraVisible(char)
         end
-    end)
+    end))
 end
 
 local avatarSpoofRuntime = {
@@ -13020,7 +13041,7 @@ do
         if LocalPlayer.Character then setupGui(LocalPlayer.Character) end
 
         local hoopAcc = 0
-        hoopDistConnection = RunService.Heartbeat:Connect(function(dt)
+        hoopDistConnection = RunService.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function(dt)
             if not s.Visuals.HoopDistance then
                 if hoopDistanceGui then hoopDistanceGui.Enabled = false end
                 return
@@ -13053,7 +13074,7 @@ do
                 hoopDistanceLabel.Text = ""
                 if hoopDistanceGui then hoopDistanceGui.Enabled = false end
             end
-        end)
+        end))
     end
 
     function stopHoopDistance()
@@ -14343,7 +14364,7 @@ end
     return camCF.LookVector.Y >= math.min(0.3, wanted - 0.12)
 end
 
-    function updateAuralTarget()
+    updateAuralTarget = LPH_NO_VIRTUALIZE(function()
 if getgenv().__aural_passOverride then return end
         if not state.active or not s.Shooting.AuralEnabled then settarget(nil); return end
         local selfTimedMode = s.Shooting.SelfTimedEnabled == true
@@ -14397,7 +14418,7 @@ end
 settarget(velocify(aimPos + Vector3.new(0, offset, 0), distance))
 
         if tablePower then setpower(tablePower) end
-    end
+    end)
 end
 
 local actorcode = [==[
@@ -14548,9 +14569,9 @@ do
         rt.PingAverage = (rt.PingAverage == 0) and v or (rt.PingAverage * 0.75 + v * 0.25)
     end
 
-    J:Connect(RunService.Heartbeat, function()
+    J:Connect(RunService.Heartbeat, LPH_NO_VIRTUALIZE(function()
         if R.Perfect or R.PingAdaptive then samplePing(false) end
-    end, "ReleasePingSampler")
+    end), "ReleasePingSampler")
 
     local function medianPing()
         local t = rt.PingSamples
@@ -15011,7 +15032,7 @@ do
         fatalState.shooting = false
     end
 
-    function fatalRenderLoop()
+    fatalRenderLoop = LPH_NO_VIRTUALIZE(function()
         if not s.Shooting.FatalEnabled then
             fatalState.inRange = false
             return
@@ -15071,7 +15092,7 @@ do
             if not airborne then fatalState.peakfiring = false; fatalState.assistUntil = nil end
         end
         fatalState.lastvelY = velY
-    end
+    end)
 
     function enableFatal()
         if fatalState.renderConnection then return end
@@ -15092,7 +15113,7 @@ do
     function enableAutoGuard()
         if guardConnection then guardConnection:Disconnect(); guardConnection = nil end
         local frameSkip = 0
-        guardConnection = RunService.Stepped:Connect(function()
+        guardConnection = RunService.Stepped:Connect(LPH_NO_VIRTUALIZE(function()
             if not s.Defending.AutoGuard then return end
 if s.Defending.OnlyGuardInMatch and not IsInMatch() then return end
             frameSkip += 1
@@ -15146,7 +15167,7 @@ if s.Defending.OnlyGuardInMatch and not IsInMatch() then return end
                     if guardPos then myHum:MoveTo(guardPos) end
                 end
             end
-        end)
+        end))
     end
 
     function disableAutoGuard()
@@ -15162,7 +15183,7 @@ end
 
     function enableSpeedBoost()
         if speedConnection then speedConnection:Disconnect(); speedConnection = nil end
-        speedConnection = RunService.Heartbeat:Connect(function()
+        speedConnection = RunService.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function()
             if not s.Player.Walkspeed then return end
             local character = LocalPlayer.Character
             local humanoid = character and character:FindFirstChild("Humanoid")
@@ -15177,7 +15198,7 @@ end
                 local targetVel = moveDir.Unit * targetSpeed
                 hrp.AssemblyLinearVelocity = Vector3.new(targetVel.X, currentY, targetVel.Z)
             end
-        end)
+        end))
     end
 
     function disableSpeedBoost()
@@ -15396,7 +15417,7 @@ do
             beam.Color = ColorSequence.new(chosen)
         else
             local t = 0
-            anim = RunService.Heartbeat:Connect(function(step)
+            anim = RunService.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function(step)
                 if not alive then return end
                 t += step
                 local hue = (t * 0.25) % 1
@@ -15404,7 +15425,7 @@ do
                     ColorSequenceKeypoint.new(0, Color3.fromHSV(hue, 1, 1)),
                     ColorSequenceKeypoint.new(1, Color3.fromHSV((hue + 0.15) % 1, 1, 1)),
                 })
-            end)
+            end))
         end
 
         local function cleanup()
@@ -15417,9 +15438,9 @@ do
         end
         trajShots[cleanup] = true
 
-        watcher = RunService.Heartbeat:Connect(function()
+        watcher = RunService.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function()
             if ball.Parent ~= model then cleanup() end
-        end)
+        end))
         task.delay(t1 + 1, cleanup)
     end
 
@@ -15881,14 +15902,14 @@ end
     updateArrayList()
 
     local waveAcc = 0
-    arrayWaveConnection = RunServiceRef.Heartbeat:Connect(function(dt)
+    arrayWaveConnection = RunServiceRef.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function(dt)
         waveAcc = waveAcc + dt
         if waveAcc < 0.033 then return end
         waveAcc = 0
         if arrayListGui and arrayListGui.Parent and s.Visuals.ArrayList then
             animateWave()
         end
-    end)
+    end))
 
     local arrayListTask
 
@@ -16369,14 +16390,14 @@ do
         if W.Status ~= status then W.Status = status end
     end
 
-    J:Connect(RunService.RenderStepped, function(dt)
+    J:Connect(RunService.RenderStepped, LPH_NO_VIRTUALIZE(function(dt)
         if not W.Active then return end
         local ok, err = pcall(W.Update, dt)
         if not ok and W.Active then
             W.SetActive(false)
             warn("[Aural] Spectate camera stopped: " .. tostring(err))
         end
-    end)
+    end))
 end
 
 do
@@ -16595,12 +16616,12 @@ end)
     end
 
     local acc = 0
-    J:Connect(RunService.Heartbeat, function(dt)
+    J:Connect(RunService.Heartbeat, LPH_NO_VIRTUALIZE(function(dt)
         acc += dt
         if acc < 0.1 then return end
         acc = 0
         pcall(update)
-    end, "SpectateScoreboard")
+    end), "SpectateScoreboard")
 
     J:Add(function()
         if sb.gui then pcall(function() sb.gui:Destroy() end) end
@@ -17187,7 +17208,7 @@ do
         return safest
     end
 
-    local function step(dt)
+    local step = LPH_NO_VIRTUALIZE(function(dt)
         if not MX.Enabled then return end
         if MX.ManualHandles then
             MX._State.BodyStatus = "MANUAL MODE"
@@ -17250,10 +17271,10 @@ do
         if chosen then
             perform(chosen)
         end
-    end
+    end)
 
     MX._Step = step
-    J:Connect(RunService.RenderStepped, function(dt) pcall(step, dt) end, "AutoMixHandles")
+    J:Connect(RunService.RenderStepped, LPH_NO_VIRTUALIZE(function(dt) pcall(step, dt) end), "AutoMixHandles")
 end
 
 do
@@ -17266,7 +17287,7 @@ do
 
         HeadRide:SetEnabled(true)
 
-        headRideConnection = RunService.Heartbeat:Connect(function(dt)
+        headRideConnection = RunService.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function(dt)
 
             if not s.HeadRide.Enabled then
 
@@ -17317,7 +17338,7 @@ end
 
             pcall(function() HeadRide:Step(dt) end)
 
-        end)
+        end))
 
     end
 
@@ -18114,7 +18135,7 @@ avatarSec:AddToggle({
         indicator.Parent = nil
         if value then
             local rangeThrottle = 0
-            rangeConnection = RunService.Heartbeat:Connect(function(dt)
+            rangeConnection = RunService.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function(dt)
                 rangeThrottle += dt
                 if rangeThrottle < 0.05 then return end
                 rangeThrottle = 0
@@ -18140,7 +18161,7 @@ avatarSec:AddToggle({
                     applyIndicatorColor()
                     if indicator.Parent ~= character then indicator.Adornee = character; indicator.Parent = character end
                 else indicator.Parent = nil end
-            end)
+            end))
         end
     end })
     otherVisSec:AddDropdown({ Name = "Indicator color", Values = { "Blue", "Lavender", "Purple", "Green", "Red", "Yellow", "Orange", "Pink", "White" }, Default = s.Visuals.IndicatorColor or "Blue", Flag = "vis_indicatorcolor", Callback = function(v)
@@ -18414,4 +18435,4 @@ J:Add(function()
 end, nil, "manual_leftovers")
 
 local deltaTime = os.clock() - startTime
-warn("loaded in " .. math.round(deltaTime) .. " seconds.")
+warn(LPH_ENCSTR("loaded in ") .. math.round(deltaTime) .. LPH_ENCSTR(" seconds."))
