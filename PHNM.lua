@@ -62,11 +62,84 @@ local savedJumpPower = nil
 
 local NOCLIP_ENABLED = false
 
+local DEBUG_GOALS = false  -- flip to true to print goal detection to console
+
 local FLY_ENABLED = false
 local FLY_SPEED = 40
 
 local MAX_POWER_ENABLED = false
 local ballPowerRemote = nil
+
+-- MP-5: Upvalue injection state
+-- The game's shooting.lua closure uses u130 (default 75) as shot power.
+-- BallPower:FireServer only changes the server attribute; u130 is untouched.
+-- We locate u130 via getgc() — find sendBallPower/u207 (they close over both
+-- the BallPower RemoteEvent and u130), then debug.setupvalue to override it.
+local _gamePowerFn  = nil  -- function whose upvalue list contains u130
+local _gamePowerIdx = nil  -- index of u130 in that function's upvalue table
+
+-- FIX MP-5: Functions defined BEFORE task.spawn to avoid forward-reference issues
+-- when the executor resolves WaitForChild synchronously on a loaded game.
+--
+-- Walk every GC closure; find the one that closes over BOTH the BallPower RemoteEvent
+-- (u220 in the game script) AND a numeric value in [10,100] (u130).
+-- Uses pcall(function()...end) wrappers throughout — this executor enforces strict
+-- single-argument pcall typing, so the multi-arg form is replaced with lambdas.
+-- debug.getinfo is called with one argument only (executor does not accept the "what" string).
+-- Upvalue iteration breaks on nil name instead of relying on info.nups.
+local function _findGamePowerUpvalue()
+    if not ballPowerRemote then return false end
+    local ok, gc = pcall(function() return getgc(true) end)
+    if not ok or type(gc) ~= "table" then return false end
+
+    for _, fn in ipairs(gc) do
+        if type(fn) ~= "function" then continue end
+
+        local hasRemote = false
+        local numIdx    = nil
+        local i         = 1
+        while true do
+            local name, val
+            local stepOk = pcall(function()
+                name, val = debug.getupvalue(fn, i)
+            end)
+            if not stepOk or name == nil then break end
+
+            if typeof(val) == "Instance" and val:IsA("RemoteEvent") and val.Name == "BallPower" then
+                hasRemote = true
+            elseif type(val) == "number" and val >= 10 and val <= 100 then
+                numIdx = i
+            end
+            i += 1
+        end
+
+        if hasRemote and numIdx then
+            _gamePowerFn  = fn
+            _gamePowerIdx = numIdx
+            return true
+        end
+    end
+    return false
+end
+
+local function _setGamePowerTo100()
+    if not _gamePowerFn or not _gamePowerIdx then
+        _findGamePowerUpvalue()
+    end
+    if _gamePowerFn and _gamePowerIdx then
+        local fn, idx = _gamePowerFn, _gamePowerIdx
+        pcall(function() debug.setupvalue(fn, idx, 100) end)
+    end
+end
+
+local function syncMaxPowerToServer(ball)
+    if not MAX_POWER_ENABLED or not ball then return end
+    if not ballPowerRemote then return end
+    -- FIX MP-5: Inject u130 = 100 into the game script's closure BEFORE firing the remote,
+    -- so both the server attribute and the shot velocity formula are in sync.
+    _setGamePowerTo100()
+    pcall(function() ballPowerRemote:FireServer(100) end)
+end
 
 local detailsRemote = nil
 local SPOOF_DETAILS = true
@@ -75,6 +148,14 @@ task.spawn(function()
     local remotes = ReplicatedStorage:WaitForChild("[Game] Remotes", 10)
     if remotes then
         ballPowerRemote = remotes:WaitForChild("BallPower", 10)
+        -- FIX MP-1: If Max Power was enabled before the remote resolved, fire it now.
+        -- FIX MP-5: Pre-cache u130 upvalue now that ballPowerRemote is resolved.
+        --           _findGamePowerUpvalue needs ballPowerRemote to fingerprint the closure.
+        _findGamePowerUpvalue()
+        if MAX_POWER_ENABLED then
+            local ball = getHeldBall()
+            if ball then syncMaxPowerToServer(ball) end
+        end
         local details = remotes:FindFirstChild("details")
         if details and details:IsA("RemoteFunction") then
             detailsRemote = details
@@ -95,14 +176,6 @@ task.spawn(function()
         end
     end
 end)
-
-local function syncMaxPowerToServer(ball)
-    if not MAX_POWER_ENABLED or not ball then return end
-    if not ballPowerRemote then return end
-    pcall(function()
-        ballPowerRemote:FireServer(100)
-    end)
-end
 
 local function setStatus(message, color)
 end
@@ -683,8 +756,15 @@ local movementConnection = RunService.RenderStepped:Connect(function(dt)
     end
 
     if JUMP_ENABLED then
-        pcall(function() hum.JumpHeight = JUMP_VALUE end)
-        pcall(function() hum.JumpPower  = JUMP_VALUE end)
+        -- FIX HJ-2: Check UseJumpPower to set the correct property for this rig type.
+        -- R15 (UseJumpPower = false) uses JumpHeight; R6/legacy (UseJumpPower = true) uses JumpPower.
+        -- Setting both to the same value previously caused the R6 default-slider no-op (JumpPower 50 = default 50).
+        local ok, useJP = pcall(function() return hum.UseJumpPower end)
+        if ok and useJP then
+            pcall(function() hum.JumpPower  = JUMP_VALUE end)
+        else
+            pcall(function() hum.JumpHeight = JUMP_VALUE end)
+        end
     end
 
     if FLY_ENABLED then
@@ -817,27 +897,103 @@ local function setFly(enabled)
     end
 end
 
-local Goals = {}
+-- LS-3: Resilient goal detection — name-agnostic.
+-- Original code matched obj.Name == "Part" exactly; any game update renaming the
+-- goal model's root part breaks the scan entirely. New approach:
+--   1. Broad name table covers common basketball-game goal part names.
+--   2. ANY BasePart with a "Chaching" child is registered regardless of its name.
+--   3. Chaching-ancestor walk: when a "Chaching" Instance exists deeper in the
+--      hierarchy, we climb UP the tree to find the nearest BasePart and register
+--      that — catches models where Chaching is grandchild or deeper.
+-- DEBUG_GOALS = true prints every match and a full BasePart dump if nothing found.
+local GOAL_PART_NAMES = {
+    ["Goal"]        = true,
+    ["GoalPost"]    = true,
+    ["GoalPart"]    = true,
+    ["GoalSensor"]  = true,
+    ["GoalModel"]   = true,
+    ["Hoop"]        = true,
+    ["HoopPart"]    = true,
+    ["HoopSensor"]  = true,
+    ["Basket"]      = true,
+    ["BasketPart"]  = true,
+    ["Net"]         = true,
+    ["NetPart"]     = true,
+    ["Rim"]         = true,
+    ["RimPart"]     = true,
+    ["Sensor"]      = true,
+    ["ScoreSensor"] = true,
+    ["ScorePart"]   = true,
+    ["BackBoard"]   = true,
+}
+
+local Goals   = {}
 local GoalSet = {}
 
-local function addGoal(obj)
-    if not obj:IsA("BasePart") then return end
-    local valid = obj.Name == "Goal" or (obj.Name == "Part" and obj:FindFirstChild("Chaching"))
-    if valid and not GoalSet[obj] then
-        GoalSet[obj] = true
-        table.insert(Goals, obj)
+local function registerGoal(obj)
+    if not obj or not obj:IsA("BasePart") then return end
+    if GoalSet[obj] then return end
+    GoalSet[obj] = true
+    table.insert(Goals, obj)
+    if DEBUG_GOALS then
+        print("[LS] Goal registered: " .. obj:GetFullName())
     end
 end
 
+-- Name-based check: covers known names AND any BasePart whose direct
+-- child is named "Chaching" (name-agnostic Chaching-child detection).
+local function addGoalByName(obj)
+    if not obj:IsA("BasePart") then return end
+    if GOAL_PART_NAMES[obj.Name] then
+        registerGoal(obj)
+    elseif obj:FindFirstChild("Chaching") then
+        registerGoal(obj)
+    end
+end
+
+-- Chaching-ancestor walk: given the "Chaching" Instance itself, climb UP
+-- the workspace tree until we hit a BasePart — that's the goal target.
+-- Handles Chaching nested at any depth inside the goal model.
+local function addGoalFromChaching(chaching)
+    local parent = chaching.Parent
+    while parent and parent ~= Workspace and parent ~= game do
+        if parent:IsA("BasePart") then
+            registerGoal(parent)
+            return
+        end
+        parent = parent.Parent
+    end
+end
+
+-- Initial scan: name-based pass
 for _, obj in next, Workspace:GetDescendants() do
-    addGoal(obj)
+    addGoalByName(obj)
+end
+
+-- Initial scan: Chaching-ancestor pass (catches renamed goal parts)
+for _, obj in next, Workspace:GetDescendants() do
+    if obj.Name == "Chaching" then
+        addGoalFromChaching(obj)
+    end
+end
+
+if DEBUG_GOALS then
+    print("[LS] Goal scan done. Found: " .. #Goals)
+    if #Goals == 0 then
+        warn("[LS] No goals detected. BasePart dump:")
+        for _, obj in next, Workspace:GetDescendants() do
+            if obj:IsA("BasePart") then
+                print("  " .. obj:GetFullName())
+            end
+        end
+    end
 end
 
 table.insert(connections,
     Workspace.DescendantAdded:Connect(function(obj)
-        addGoal(obj)
-        if obj.Name == "Chaching" and obj.Parent then
-            addGoal(obj.Parent)
+        addGoalByName(obj)
+        if obj.Name == "Chaching" then
+            addGoalFromChaching(obj)
         end
     end)
 )
@@ -996,11 +1152,23 @@ local function shootAtGoal()
     if LEGIT_SHOTS_ENABLED then
         local randomMode = math.random(1, 100)
         if randomMode <= 20 then
+            -- High variance: wide miss
             targetPosition = targetPosition + Vector3.new(math.random(-3, 3), math.random(1, 3), math.random(-2, 2))
         elseif randomMode <= 50 then
+            -- Medium variance: moderate miss
             targetPosition = targetPosition + Vector3.new(math.random(-2, 2), math.random(-1, 1), math.random(-2, 2))
         elseif randomMode <= 80 then
-            targetPosition = targetPosition + Vector3.new(math.random(-1, 1), math.random(-0.5, 0.5), math.random(-1, 1))
+            -- FIX LS-1: math.random(-0.5, 0.5) is invalid Luau (non-integer args crash 30% of shots).
+            -- Replaced with math.random() zero-arg form (returns float 0–1) minus 0.5 for -0.5 to 0.5 range.
+            targetPosition = targetPosition + Vector3.new(math.random(-1, 1), math.random() - 0.5, math.random(-1, 1))
+        else
+            -- FIX LS-2: Previously this branch applied zero offset (perfect shot 20% of the time).
+            -- Now applies tiny sub-stud variance to maintain consistent legit feel across all shots.
+            targetPosition = targetPosition + Vector3.new(
+                (math.random() - 0.5) * 0.6,
+                (math.random() - 0.5) * 0.4,
+                (math.random() - 0.5) * 0.6
+            )
         end
     end
 
@@ -1016,6 +1184,12 @@ local function shootAtGoal()
     if solution.MissDistance > allowedMiss then
         setStatus("INACCURATE")
         return
+    end
+
+    -- FIX MP-2: Fire BallPower remote immediately before the shot remote, not just at ball acquisition.
+    -- This closes the window where the server resets power between ball pickup and shot.
+    if MAX_POWER_ENABLED and ball then
+        syncMaxPowerToServer(ball)
     end
 
     cooldown = true
