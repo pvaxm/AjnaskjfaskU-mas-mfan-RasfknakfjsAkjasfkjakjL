@@ -27,6 +27,11 @@ local Aural = {
 		ShootRange = 27,
 		RangeCircle = false,
 		RangeCircleColor = Color3.fromRGB(255, 92, 146),
+
+		-- Shot selection AI
+		ShootMinDefenderDist = 5,   -- must be this far from nearest defender to auto-shoot
+		DriveDecision = true,       -- trigger escape dribble when too contested to shoot
+		FinishWith = "Mix",         -- near-rim finishing: "Dunk", "Layup", or "Mix"
 	},
 
 	Plus = {
@@ -7815,6 +7820,10 @@ local Remotes = {
 	GreenCelebration = GetRemote("InterfaceService", "GreenCelebration"),
 	RunGreenEffect = GetRemote("InterfaceService", "RunGreenEffect"),
 	GetWebData = GetRemote("WebService", "GetData"),
+	-- Input direction: fires every frame like a real player holding a key.
+	-- Without this, the server's animation state machine never sees movement and
+	-- the character visually glides or floats regardless of proxy velocity.
+	MoveDirection = GetRemote("InputService", "MoveDirection"),
 }
 
 -- Called straight from the RemoteEvent class, so other scripts' namecall hooks never see or change these calls.
@@ -8453,6 +8462,9 @@ Config.DEFAULTS = {
     DunkOpenOnly = false,
     ShootRange = 24,
     ShootDelay = 300,
+    ShootMinDefenderDist = 5,
+    DriveDecision = true,
+    FinishWith = "Mix",
     AutoSteal = false,
     StealRange = 8,
     AutoGuard = false,
@@ -12167,11 +12179,14 @@ do
 	end })
 	Shoot:AddSlider({ Title = "Shoot Range", Description = "Max distance to shoot", Min = 5, Max = 45, Default = Aural.Shooting.ShootRange, Suffix = " studs", Flag = "ShootRange", Callback = function(V) Aural.Shooting.ShootRange = V end })
 	Shoot:AddToggle({ Title = "3-Point Only", Description = "Only shoots behind the 3 line", Flag = "ThreePointOnly", Default = Aural.Shooting.ThreePointOnly, Callback = function(V) Aural.Shooting.ThreePointOnly = V end })
+	Shoot:AddSlider({ Title = "Min Defender Distance", Description = "Don't shoot if a defender is this close", Min = 2, Max = 15, Default = Aural.Shooting.ShootMinDefenderDist, Step = 0.5, Decimals = 1, Suffix = " studs", Flag = "ShootMinDefenderDist", Callback = function(V) Aural.Shooting.ShootMinDefenderDist = V end })
+	Shoot:AddToggle({ Title = "Drive Decision", Description = "Escape dribble when too contested to shoot", Flag = "DriveDecision", Default = Aural.Shooting.DriveDecision, Callback = function(V) Aural.Shooting.DriveDecision = V end })
 
 	-- Auto Dunk (own box)
 	local Dunk = ShootingTab:CreateSection({ Title = "Auto Dunk", Icon = Icons.Target })
 	Dunk:AddToggle({ Title = "Auto Dunk", Description = "Holds jump near the rim", Flag = "AutoDunk", Default = Aural.Shooting.AutoDunk, Callback = function(V) Aural.Shooting.AutoDunk = V end })
 	Dunk:AddSlider({ Title = "Dunk Range", Description = "Distance to the hoop", Min = 5, Max = 25, Default = Aural.Shooting.DunkRange, Suffix = " studs", Flag = "DunkRange", Callback = function(V) Aural.Shooting.DunkRange = V end })
+	Dunk:AddDropdown({ Title = "Finish With", Description = "Near-rim finishing preference", Options = { "Mix", "Dunk", "Layup" }, Default = Aural.Shooting.FinishWith, Flag = "FinishWith", Callback = function(V) Aural.Shooting.FinishWith = V or "Mix" end })
 
 	local Circle = ShootingTab:CreateSection({ Title = "Range Circle", Icon = Icons.Target })
 	Circle:AddToggle({ Title = "Show Range", Description = "Draws the shoot range", Flag = "RangeCircle", Default = Aural.Shooting.RangeCircle, Callback = function(V) Aural.Shooting.RangeCircle = V end })
@@ -12539,6 +12554,7 @@ task.spawn(function()
 			Fire(Remotes.Dribble, Combo, Character:GetAttribute("Sprinting") == true, Direction or GetMoveDirection())
 			return true
 		end
+		Ext.DoMove = DoMove
 
 		local function RunCombo(Moves, Delay)
 			if ComboRunning or #Moves == 0 then
@@ -12570,6 +12586,7 @@ task.spawn(function()
 		local function IsComboRunning()
 			return ComboRunning
 		end
+		Ext.IsComboRunning = IsComboRunning
 
 		local Macros = {
 			{ Name = "Cross Behind Back", Moves = { "Crossover", "Behind Back" } },
@@ -13527,7 +13544,12 @@ task.spawn(function()
 			Target = ClampCourt(Target)
 			local Offset = Flat(Target - Proxy.Position)
 			local Distance = Offset.Magnitude
-			Velocity.Velocity = (Distance > 0.5 and Offset.Unit * math.min(Speed, Distance * 6 + 2) or Vector3.zero) + Vector3.new(0, Velocity.Velocity.Y, 0)
+			local Moving = Distance > 0.5
+			Velocity.Velocity = (Moving and Offset.Unit * math.min(Speed, Distance * 6 + 2) or Vector3.zero) + Vector3.new(0, Velocity.Velocity.Y, 0)
+			-- Tell the server's animation state machine which direction we're moving.
+			-- Without this the proxy velocity moves the character but the server never
+			-- registers locomotion, so no walk/run animation plays and the character glides.
+			Fire(Remotes.MoveDirection, Moving and Offset.Unit or Vector3.zero)
 			local Look = Face and Flat(Face - Proxy.Position) or Offset
 			if Gyro and Look.Magnitude > 0.1 then
 				Gyro.CFrame = CFrame.lookAt(Proxy.Position, Proxy.Position + Look)
@@ -13537,6 +13559,8 @@ task.spawn(function()
 
 		local function Hover(Proxy, Velocity)
 			Velocity.Velocity = Vector3.new(0, Velocity.Velocity.Y, 0)
+			-- Zero out movement direction so the server transitions to idle animation
+			Fire(Remotes.MoveDirection, Vector3.zero)
 		end
 
 		local function JumpAt(Toward)
@@ -13784,49 +13808,197 @@ task.spawn(function()
 			LastAnti = 0,
 			LastBlock = 0,
 			PostSince = nil,
+			-- Court navigation state
+			NavDest = nil,
+			NavDestAt = 0,
+			NavRegion = nil,
+			NavPrevRegion = nil,
+			NavStuckAt = 0,
+			NavStuckPos = nil,
+			-- Dribble purpose tracking
+			DribbleAt = 0,
+			DribblePreDist = 0,
+			DribbleGainAt = 0,
+			DribbleConsecutive = 0,
+			LastDribbleDir = nil,
 		}
 
 		local function PlayStop()
 			Play.Plan = nil
 			Play.PostSince = nil
+			Play.NavDest = nil
+			Play.NavRegion = nil
+			Play.NavStuckPos = nil
+			Play.DribbleConsecutive = 0
+			Play.DribbleAt = 0
 			SetHold(false)
 			SetSprint(false)
+			-- Clear any movement direction so the character snaps to idle instead of
+			-- continuing to show a walk/run animation after auto-play is turned off
+			Fire(Remotes.MoveDirection, Vector3.zero)
+		end
+
+		-- Court region classification for variety tracking
+		local function ClassifyRegion(Position, Goal, Forward, Right)
+			local ToGoal = Flat(Position - Goal)
+			local Dist = ToGoal.Magnitude
+			if Dist < 8 then return "Paint" end
+			local Side = Right:Dot(ToGoal.Unit)
+			local Depth = Forward:Dot(ToGoal.Unit)
+			if Dist < 16 then
+				if Side < -0.4 then return "LeftElbow"
+				elseif Side > 0.4 then return "RightElbow"
+				else return "FreeThrow" end
+			end
+			if Side < -0.5 then
+				if Depth > 0.6 then return "LeftCorner" else return "LeftWing" end
+			elseif Side > 0.5 then
+				if Depth > 0.6 then return "RightCorner" else return "RightWing" end
+			else
+				return "TopKey"
+			end
+		end
+
+		-- Score a candidate court position for offensive value
+		local function ScorePosition(Position, Root, Goal, Opps, Mates, Forward, Right, PrevRegion)
+			local Score = 0
+			local GoalDist = Flat(Position - Goal).Magnitude
+
+			-- 1. Defender distance: how far is the nearest defender from this spot?
+			local DefMin = math.huge
+			local DefFacing = false
+			for _, Opp in Opps do
+				local D = Flat(Opp.Root.Position - Position).Magnitude
+				if D < DefMin then
+					DefMin = D
+					local ToSpot = Flat(Position - Opp.Root.Position)
+					if ToSpot.Magnitude > 0.5 then
+						local Look = Flat(Opp.Root.CFrame.LookVector)
+						DefFacing = Look:Dot(ToSpot.Unit) > 0.5
+					end
+				end
+			end
+			if DefMin > 15 then
+				Score = Score + 30
+			elseif DefMin > 10 then
+				Score = Score + 20
+			elseif DefMin > 6 then
+				Score = Score + 10
+			else
+				Score = Score - 15
+			end
+			if DefFacing and DefMin < 12 then
+				Score = Score - 8
+			end
+
+			-- 2. Shot quality: sweet spots score higher
+			if GoalDist >= 10 and GoalDist <= 24 then
+				Score = Score + 12
+			elseif GoalDist < 10 then
+				Score = Score + 8
+			end
+
+			-- 3. Driving lane to the basket from this position
+			local FakePart = { Position = Position, CFrame = CFrame.new(Position) }
+			if LaneOpen(FakePart, Goal, Opps) then
+				Score = Score + 10
+			end
+
+			-- 4. Teammate spacing: penalize crowding
+			for _, Mate in Mates do
+				local MateD = Flat(Mate.Root.Position - Position).Magnitude
+				if MateD < 7 then
+					Score = Score - 12
+				elseif MateD < 12 then
+					Score = Score - 4
+				end
+			end
+
+			-- 5. Region variety: avoid picking the same region we just left
+			local Region = ClassifyRegion(Position, Goal, Forward, Right)
+			if Region == PrevRegion then
+				Score = Score - 6
+			end
+
+			-- 6. Travel distance: slight preference for closer spots
+			local TravelDist = Flat(Position - Root.Position).Magnitude
+			if TravelDist > 30 then
+				Score = Score - 5
+			end
+
+			return Score, Region
 		end
 
 		local function ChoosePlan(Root, Goal, Opps, Forward, Right)
 			local Settings = Plus.Play
-			local Chosen = {}
-			for Index, Name in Settings.Spots do
-				if SpotOffsets[Name] then
-					table.insert(Chosen, Name)
-				end
-			end
-			local Anywhere = table.find(Settings.Spots, "Anywhere 3") ~= nil
 			local GoalDistance = Flat(Goal - Root.Position).Magnitude
+			local Mates = Teammates(GetCharacter())
+
+			-- Rim run: open lane + dunks enabled + close enough
 			if Settings.Dunks and Settings.RimRun and LaneOpen(Root, Goal, Opps) and GoalDistance < 45 then
 				return { Kind = "Rim" }
 			end
+
+			-- Post up (dice-roll, respects user setting)
 			if Settings.PostUp and GoalDistance < 40 and math.random() * 100 < Settings.PostChance then
 				return { Kind = "Post" }
 			end
-			if (#Chosen > 0 or Anywhere) and math.random() * 100 < Settings.ThreeChance then
-				local Best, BestDistance = nil, math.huge
-				for Index, Name in Chosen do
-					local Position = SpotPosition(Name, Goal, Forward, Right)
-					local Distance = Flat(Position - Root.Position).Magnitude
-					if Distance < BestDistance then
-						Best, BestDistance = Name, Distance
-					end
+
+			-- ===== Full-court position evaluation =====
+			local Candidates = {}
+			local PrevRegion = Play.NavPrevRegion
+
+			-- Named shooting spots from user settings
+			for _, Name in Settings.Spots do
+				local Position = SpotPosition(Name, Goal, Forward, Right)
+				if Position then
+					local S, R = ScorePosition(Position, Root, Goal, Opps, Mates, Forward, Right, PrevRegion)
+					table.insert(Candidates, { Position = Position, Name = Name, Score = S, Region = R })
 				end
-				if Best then
-					return { Kind = "Spot", Spot = Best }
-				end
-				return { Kind = "Anywhere" }
 			end
+
+			-- Midrange probes
 			if Settings.Midranges then
-				return { Kind = "Mid" }
+				local MidProbes = {
+					{ Angle = -40, Dist = 14, Tag = "MidLeftElbow" },
+					{ Angle = 40, Dist = 14, Tag = "MidRightElbow" },
+					{ Angle = 0, Dist = 15, Tag = "MidFreeThrow" },
+					{ Angle = -65, Dist = 13, Tag = "MidLeftBaseline" },
+					{ Angle = 65, Dist = 13, Tag = "MidRightBaseline" },
+				}
+				for _, Probe in MidProbes do
+					local A = math.rad(Probe.Angle)
+					local Pos = Vector3.new(Goal.X, 0, Goal.Z) + (-Forward * math.cos(A) + Right * math.sin(A)) * Probe.Dist
+					local S, R = ScorePosition(Pos, Root, Goal, Opps, Mates, Forward, Right, PrevRegion)
+					table.insert(Candidates, { Position = Pos, Name = Probe.Tag, Score = S, Region = R })
+				end
 			end
-			return { Kind = "Rim" }
+
+			-- Perimeter probes at varied angles
+			local ThreeDist = Plus.Play.ThreeDistance or 23.75
+			for _, Angle in { -70, -50, -25, 0, 25, 50, 70 } do
+				local A = math.rad(Angle)
+				local Pos = Vector3.new(Goal.X, 0, Goal.Z) + (-Forward * math.cos(A) + Right * math.sin(A)) * (ThreeDist + 1)
+				local S, R = ScorePosition(Pos, Root, Goal, Opps, Mates, Forward, Right, PrevRegion)
+				table.insert(Candidates, { Position = Pos, Name = "Perimeter" .. Angle, Score = S, Region = R })
+			end
+
+			table.sort(Candidates, function(A, B) return A.Score > B.Score end)
+
+			if #Candidates == 0 then
+				local Away = Flat(Root.Position - Goal)
+				Away = Away.Magnitude > 0.1 and Away.Unit or -Forward
+				return { Kind = "Nav", Dest = Goal + Away * 15, Region = "FreeThrow" }
+			end
+
+			-- Pick from top 3 with randomization
+			local TopCount = math.min(3, #Candidates)
+			local Pick = Candidates[math.random(1, TopCount)]
+
+			if SpotOffsets[Pick.Name] then
+				return { Kind = "Spot", Spot = Pick.Name, Region = Pick.Region }
+			end
+			return { Kind = "Nav", Dest = Pick.Position, Region = Pick.Region }
 		end
 
 		local function PlayWithBall(Character, Root, Proxy, Velocity, Gyro, Action)
@@ -13845,6 +14017,62 @@ task.spawn(function()
 			local GoalDistance = Flat(Goal - Root.Position).Magnitude
 			local Forward, Right = CourtFrame(Goal, Flat(Goal - Root.Position))
 
+			-- ============================================================
+			-- DRIBBLE SEPARATION TRACKING
+			-- ============================================================
+			if Play.DribbleAt > 0 and Now - Play.DribbleAt > 0.6 and Now - Play.DribbleGainAt > 0.3 then
+				local SepGain = ClosestDistance - Play.DribblePreDist
+				Play.DribbleGainAt = Now
+				if SepGain < 1.5 then
+					Play.DribbleConsecutive = Play.DribbleConsecutive + 1
+				else
+					Play.DribbleConsecutive = 0
+				end
+				Play.DribbleAt = 0
+			end
+
+			-- ============================================================
+			-- PURPOSEFUL DRIBBLE MOVES
+			-- ============================================================
+			local HandleThreshold = Aural.Shooting.ShootMinDefenderDist or 5
+			local Crowded = ClosestDistance < HandleThreshold
+			local DribbleEligible = (Action == "" or Action == "Dribbling" or Action == "TripleThreat") and not Play.PostSince
+			local DribbleSuppressed = Play.DribbleConsecutive >= 3
+
+			if Crowded and DribbleEligible and not DribbleSuppressed then
+				local UseEscape = true
+				if Settings.BreakAnkles and Now - Play.LastAnkle > 2.2 and ClosestDistance > 3.5 then
+					local Moves
+					if Settings.UseMyCombo and #Aural.Dribbling.ComboMoves > 0 then
+						Moves = Aural.Dribbling.ComboMoves
+					elseif #Settings.AnkleMoves > 0 then
+						Moves = { Settings.AnkleMoves[math.random(#Settings.AnkleMoves)] }
+					end
+					if Moves then
+						Play.LastAnkle = Now
+						Play.DribbleAt = Now
+						Play.DribblePreDist = ClosestDistance
+						RunCombo(Moves, Aural.Dribbling.ComboDelay)
+						UseEscape = false
+					end
+				end
+				if UseEscape and Ext.DoEscapeMove and Now - Play.DribbleAt > 1.2 then
+					Play.DribbleAt = Now
+					Play.DribblePreDist = ClosestDistance
+					Ext.DoEscapeMove(Character, Goal, Root)
+				end
+			end
+
+			-- Dynamic drive read: open lane + crowded -> attack rim
+			if Settings.Dunks and Crowded and GoalDistance > 11
+				and not Play.PostSince and (not Play.Plan or Play.Plan.Kind ~= "Rim")
+				and LaneOpen(Root, Goal, Opps) then
+				Play.Plan = { Kind = "Rim" }
+				Play.PlanAt = Now
+				Play.DribbleConsecutive = 0
+			end
+
+			-- Anti-steal reaction
 			if Settings.AntiSteal and Now - Play.LastAnti > 0.8 then
 				for Index, Other in Opps do
 					if Other.Model:GetAttribute("Action") == "Stealing" and (Other.Root.Position - Root.Position).Magnitude < 7 then
@@ -13855,6 +14083,7 @@ task.spawn(function()
 				end
 			end
 
+			-- Pass when tightly guarded and teammate is wide open
 			if Settings.PassTeammates and ClosestDistance < 4.5 and Now - Play.LastPass > 1.2 and not Play.PostSince then
 				local Best, BestScore = nil, -math.huge
 				for Index, Mate in Teammates(Character) do
@@ -13874,38 +14103,77 @@ task.spawn(function()
 				end
 			end
 
-			if Settings.BreakAnkles and ClosestDistance <= 7 and Now - Play.LastAnkle > 1.6 and (Action == "" or Action == "TripleThreat") and not Play.PostSince then
-				local Moves
-				if Settings.UseMyCombo and #Aural.Dribbling.ComboMoves > 0 then
-					Moves = Aural.Dribbling.ComboMoves
-				elseif #Settings.AnkleMoves > 0 then
-					Moves = { Settings.AnkleMoves[math.random(#Settings.AnkleMoves)] }
-				end
-				if Moves then
-					Play.LastAnkle = Now
-					RunCombo(Moves, Aural.Dribbling.ComboDelay)
-				end
-			end
-
+			-- Shoot when open (early exit before plan execution)
 			if Settings.ShootOpen and Now - Play.LastShot > 1.5 and (Action == "" or Action == "Dribbling") and ClosestDistance >= Settings.OpenSpace then
-				for Index, Name in Settings.Spots do
-					local Position = SpotPosition(Name, Goal, Forward, Right)
-					if Position and Flat(Position - Root.Position).Magnitude <= Settings.ShotRange then
-						Play.LastShot = Now
-						TakeShot()
-						return
-					end
+				if GoalDistance <= (Aural.Shooting.ShootRange or 30) then
+					Play.LastShot = Now
+					Hover(Proxy, Velocity)
+					TakeShot()
+					return
 				end
 			end
 
-			if not Play.Plan or Now - Play.PlanAt > 2.5 then
+			-- ============================================================
+			-- PLAN SELECTION with dynamic re-evaluation
+			-- ============================================================
+			local NeedsPlan = not Play.Plan or Now - Play.PlanAt > 2.5
+
+			-- Re-evaluate if destination is now contested
+			if not NeedsPlan and Play.NavDest and Play.Plan.Kind ~= "Rim" and Play.Plan.Kind ~= "Post" then
+				local DestDefDist = math.huge
+				for _, Opp in Opps do
+					local D = Flat(Opp.Root.Position - Play.NavDest).Magnitude
+					if D < DestDefDist then DestDefDist = D end
+				end
+				if DestDefDist < 6 then
+					NeedsPlan = true
+				end
+			end
+
+			-- Dribbles failed: force reposition
+			if DribbleSuppressed and Play.Plan and Play.Plan.Kind ~= "Rim" and Play.Plan.Kind ~= "Post" then
+				NeedsPlan = true
+				Play.DribbleConsecutive = 0
+			end
+
+			-- Stuck detection
+			if Play.NavStuckPos then
+				local Moved = Flat(Root.Position - Play.NavStuckPos).Magnitude
+				if Moved > 3 then
+					Play.NavStuckAt = Now
+					Play.NavStuckPos = Root.Position
+				elseif Now - Play.NavStuckAt > 2.0 then
+					NeedsPlan = true
+					Play.NavStuckAt = Now
+					Play.NavStuckPos = Root.Position
+				end
+			else
+				Play.NavStuckAt = Now
+				Play.NavStuckPos = Root.Position
+			end
+
+			if NeedsPlan then
+				Play.NavPrevRegion = Play.NavRegion
 				Play.Plan = ChoosePlan(Root, Goal, Opps, Forward, Right)
 				Play.PlanAt = Now
 				Play.PostSince = nil
 				SetHold(false)
+				if Play.Plan.Kind == "Nav" then
+					Play.NavDest = Play.Plan.Dest
+					Play.NavRegion = Play.Plan.Region
+				elseif Play.Plan.Kind == "Spot" then
+					Play.NavDest = SpotPosition(Play.Plan.Spot, Goal, Forward, Right)
+					Play.NavRegion = Play.Plan.Region
+				else
+					Play.NavDest = nil
+					Play.NavRegion = nil
+				end
 			end
 			local Plan = Play.Plan
 
+			-- ============================================================
+			-- PLAN EXECUTION
+			-- ============================================================
 			if Plan.Kind == "Rim" then
 				local Distance = Drive(Proxy, Velocity, Gyro, Goal, TopSpeed(true), Goal)
 				SetSprint(true)
@@ -13914,39 +14182,40 @@ task.spawn(function()
 					MarkAutoShot()
 					Finish()
 				end
-			elseif Plan.Kind == "Mid" then
-				local Away = Flat(Root.Position - Goal)
-				Away = Away.Magnitude > 0.1 and Away.Unit or -Forward
-				local Spot = Goal + Away * 15
-				local Distance = Drive(Proxy, Velocity, Gyro, Spot, TopSpeed(false), Goal)
+
+			elseif Plan.Kind == "Nav" then
+				local Dest = Plan.Dest
+				local Distance = Drive(Proxy, Velocity, Gyro, Dest, TopSpeed(false), Goal)
 				SetSprint(Distance > 8)
-				if (Distance < 2.5 or GoalDistance <= 16) and ClosestDistance >= Settings.OpenSpace * 0.5 and Now - Play.LastShot > 1.5 then
-					Play.LastShot = Now
-					Hover(Proxy, Velocity)
-					TakeShot(false)
+				if Distance <= 3 then
+					local InRange = GoalDistance <= (Aural.Shooting.ShootRange or 30)
+					local Open = ClosestDistance >= Settings.OpenSpace
+					if InRange and Open and Now - Play.LastShot > 1.5 then
+						Play.LastShot = Now
+						Hover(Proxy, Velocity)
+						TakeShot(false)
+					elseif InRange and not Open then
+						Play.Plan = nil
+					else
+						Play.Plan = nil
+					end
 				end
+
 			elseif Plan.Kind == "Spot" then
 				local Spot = SpotPosition(Plan.Spot, Goal, Forward, Right)
 				local Distance = Drive(Proxy, Velocity, Gyro, Spot, TopSpeed(false), Goal)
 				SetSprint(Distance > 8)
 				if Distance <= 3 then
 					Hover(Proxy, Velocity)
-					if (not Settings.ShootOpen or ClosestDistance >= Settings.OpenSpace) and Now - Play.LastShot > 1.5 then
+					local Open = not Settings.ShootOpen or ClosestDistance >= Settings.OpenSpace
+					if Open and Now - Play.LastShot > 1.5 then
 						Play.LastShot = Now
 						TakeShot(false)
+					elseif not Open and Now - Play.PlanAt > 1.5 then
+						Play.Plan = nil
 					end
 				end
-			elseif Plan.Kind == "Anywhere" then
-				if GoalDistance <= Aural.Shooting.ShootRange then
-					Hover(Proxy, Velocity)
-					if ClosestDistance >= Settings.OpenSpace and Now - Play.LastShot > 1.5 then
-						Play.LastShot = Now
-						TakeShot(false)
-					end
-				else
-					Drive(Proxy, Velocity, Gyro, Goal, TopSpeed(false), Goal)
-					SetSprint(GoalDistance > Aural.Shooting.ShootRange + 8)
-				end
+
 			elseif Plan.Kind == "Post" then
 				if GoalDistance > 15 then
 					local Away = Flat(Root.Position - Goal)
@@ -14026,9 +14295,32 @@ task.spawn(function()
 						end
 					end)
 				end
-				if Settings.AutoSteal and HandlerDistance <= 5 and Now - Play.LastSteal > 1 then
-					Play.LastSteal = Now
-					Fire(Extra.Steal)
+				-- Steal: a brief human-like reaction window once the handler is actually
+				-- vulnerable (not mid shot/gather/pass) and we're facing them, instead of
+				-- swiping the instant distance allows it -- avoids flailing from a bad
+				-- angle or into a handler who's already protected the ball.
+				if Settings.AutoSteal and HandlerDistance <= 5 then
+					local HandlerAction = Handler:GetAttribute("Action")
+					local Vulnerable = HandlerAction == "" or HandlerAction == nil or HandlerAction == "Dribbling"
+					if Vulnerable then
+						if Play.StealTarget ~= Handler then
+							Play.StealTarget = Handler
+							Play.StealSeenAt = Now
+							Play.StealReact = 0.12 + math.random() * 0.18
+						end
+						local ToHandler = Flat(HandlerRoot.Position - Root.Position)
+						local Facing = ToHandler.Magnitude > 0.5 and Flat(Root.CFrame.LookVector):Dot(ToHandler.Unit) or 1
+						if Now - Play.StealSeenAt >= Play.StealReact and Facing >= 0.35
+							and Now - Play.LastSteal > (Play.StealCooldown or 1) then
+							Play.LastSteal = Now
+							Play.StealCooldown = 1.0 + math.random() * 0.6
+							Fire(Extra.Steal)
+						end
+					else
+						Play.StealTarget = nil
+					end
+				else
+					Play.StealTarget = nil
 				end
 				return
 			end
@@ -14036,40 +14328,128 @@ task.spawn(function()
 			SetHold(false)
 			if Handler and HandlerRoot then
 				local Goal = GetGoal(Character)
-				if not Goal then
-					return
-				end
+				if not Goal then return end
 				local Forward, Right = CourtFrame(Goal, Flat(Goal - Root.Position))
+				local Opps = Opponents(Character)
+				local Mates = Teammates(Character)
+
+				-- Measure pressure on the handler: nearest defender to them
+				local HandlerDefDist = math.huge
+				for _, Opp in Opps do
+					local D = Flat(Opp.Root.Position - HandlerRoot.Position).Magnitude
+					if D < HandlerDefDist then HandlerDefDist = D end
+				end
+				local HandlerPressured = HandlerDefDist < 7
+
 				if Settings.RimRun then
+					-- Rim-run stays a direct cut: hug the side away from the handler
 					local Side = Right * ((Root.Position - HandlerRoot.Position):Dot(Right) >= 0 and 1 or -1) * 4
 					local Spot = Goal - Forward * 5 + Side
 					local Distance = Drive(Proxy, Velocity, Gyro, Spot, TopSpeed(true), HandlerRoot.Position)
 					SetSprint(Distance > 8)
 				else
-					if not Play.OffSpot or Now - Play.OffSpotAt > 2.5 then
+					-- Re-evaluate when: no spot chosen, interval elapsed, or pressure state changed
+					local RevalInterval = HandlerPressured and 0.7 or 2.2
+					local NeedsReval = not Play.OffSpot
+						or Now - Play.OffSpotAt > RevalInterval
+						or HandlerPressured ~= Play.OffWasPressured
+
+					if NeedsReval then
 						Play.OffSpotAt = Now
+						Play.OffWasPressured = HandlerPressured
 						Play.OffSpot = nil
-						local Mates = Teammates(Character)
-						local BestDistance = math.huge
-						for Index, Name in Settings.Spots do
-							local Position = SpotPosition(Name, Goal, Forward, Right)
-							if Position then
+						Play.OffCut = false
+
+						-- Cut priority: open lane + handler in trouble = basket cut
+						local MyGoalDist = Flat(Goal - Root.Position).Magnitude
+						if Settings.Dunks
+							and HandlerPressured
+							and MyGoalDist > 10
+							and LaneOpen(Root, Goal, Opps) then
+							-- Handler is trapped and the lane is clear: cut hard
+							Play.OffCut = true
+							Play.OffSpot = Goal - Forward * 3
+						else
+							-- Score every configured shooting spot and pick the best
+							local BestScore = -math.huge
+							for _, Name in Settings.Spots do
+								local Position = SpotPosition(Name, Goal, Forward, Right)
+								if not Position then continue end
+
+								-- Reject spots occupied by a teammate (spacing rule)
 								local Taken = false
-								for Index2, Mate in Mates do
-									if Flat(Mate.Root.Position - Position).Magnitude < 8 then
+								for _, Mate in Mates do
+									if Flat(Mate.Root.Position - Position).Magnitude < 7 then
 										Taken = true
+										break
 									end
 								end
-								local Distance = Flat(Position - Root.Position).Magnitude
-								if not Taken and Distance < BestDistance then
-									Play.OffSpot, BestDistance = Position, Distance
+								if Taken then continue end
+
+								-- Reject if the passing lane to this spot is covered
+								local ToHandler = Flat(HandlerRoot.Position - Position)
+								local PassLen = ToHandler.Magnitude
+								local LOSClear = true
+								if PassLen > 1 then
+									local PassDir = ToHandler.Unit
+									for _, Opp in Opps do
+										local Rel = Flat(Opp.Root.Position - Position)
+										local Along = Rel:Dot(PassDir)
+										if Along > 1 and Along < PassLen - 2
+											and (Rel - PassDir * Along).Magnitude < 4 then
+											LOSClear = false
+											break
+										end
+									end
+								end
+								if not LOSClear then continue end
+
+								-- 1. Defender space from this position (more space = safer shot)
+								local DefMin = math.huge
+								for _, Opp in Opps do
+									local D = Flat(Opp.Root.Position - Position).Magnitude
+									if D < DefMin then DefMin = D end
+								end
+
+								-- 2. Shot quality: reward mid-range/3-pt arc, penalize paint
+								local SpotDist = Flat(Goal - Position).Magnitude
+								local ShotScore = math.clamp((SpotDist - 8) / 18, 0, 1)
+
+								-- 3. Spacing: reward standing on the opposite side from handler
+								local ToGoal = Flat(Goal - Position)
+								local HandlerToGoal = Flat(Goal - HandlerRoot.Position)
+								local SpacingScore = 0
+								if ToGoal.Magnitude > 0.1 and HandlerToGoal.Magnitude > 0.1 then
+									SpacingScore = (1 - ToGoal.Unit:Dot(HandlerToGoal.Unit)) * 0.5
+								end
+
+								-- 4. Mobility: slight preference for reachable spots
+								local MyDist = Flat(Position - Root.Position).Magnitude
+								local MobilityScore = math.max(0, 1 - MyDist / 55)
+
+								-- Composite: defender space is the dominant term
+								local Score = DefMin * 0.45
+									+ ShotScore * 7
+									+ SpacingScore * 5
+									+ MobilityScore * 2.5
+
+								if Score > BestScore then
+									BestScore = Score
+									Play.OffSpot = Position
 								end
 							end
 						end
 					end
+
 					if Play.OffSpot then
-						local Distance = Drive(Proxy, Velocity, Gyro, Play.OffSpot, TopSpeed(false), HandlerRoot.Position)
-						SetSprint(Distance > 10)
+						local IsCut = Play.OffCut
+						local Distance = Drive(Proxy, Velocity, Gyro, Play.OffSpot, TopSpeed(IsCut), HandlerRoot.Position)
+						SetSprint(Distance > (IsCut and 5 or 10))
+						-- Cut arrived: clear so next frame picks the best open spot
+						if IsCut and Distance < 3 then
+							Play.OffSpot = nil
+							Play.OffCut = false
+						end
 					else
 						Hover(Proxy, Velocity)
 						SetSprint(false)
@@ -15744,6 +16124,45 @@ do
 		end
 	end
 
+	-- // Shot AI Helpers
+	-- Returns the horizontal distance to the nearest opponent.
+	local function GetNearestDefenderDist(Character, Root)
+		local best = math.huge
+		for _, Other in GetOthers(Character) do
+			if IsOpponent(Other.Model, Character, true) then
+				local d = Flat(Other.Root.Position - Root.Position).Magnitude
+				if d < best then best = d end
+			end
+		end
+		return best
+	end
+
+	-- Pick an escape dribble to create separation. Avoids repeating the same move
+	-- back-to-back so the dribble package reads as varied instead of scripted.
+	local EscapeMoves = { "Crossover", "HalfSpin", "Hesitation", "Spin", "StepBack" }
+	local LastEscapeMove = 0
+	local PrevEscapeMove = nil
+	local function DoEscapeMove(Character, Goal, Root)
+		if os.clock() - LastEscapeMove < 1.0 then return end
+		if Ext.IsComboRunning and Ext.IsComboRunning() then return end
+		LastEscapeMove = os.clock()
+		local ToGoal = Flat(Goal - Root.Position)
+		local DriveDir = ToGoal.Magnitude > 0.01 and ToGoal.Unit or Flat(Root.CFrame.LookVector).Unit
+		local Pool = EscapeMoves
+		if PrevEscapeMove then
+			Pool = {}
+			for _, Name in EscapeMoves do
+				if Name ~= PrevEscapeMove then table.insert(Pool, Name) end
+			end
+		end
+		local Move = Pool[math.random(1, #Pool)]
+		PrevEscapeMove = Move
+		if Ext.DoMove then
+			Ext.DoMove(Move, DriveDir)
+		end
+	end
+	Ext.DoEscapeMove = DoEscapeMove
+
 	Connect(RunService.Heartbeat, function()
 		CheckShot()
 
@@ -15796,11 +16215,24 @@ do
 				end
 				local Running_ = Vel.Magnitude > 3 and Vel.Unit:Dot(ToGoal.Unit) > 0.4
 				if ToGoal.Magnitude <= Aural.Shooting.DunkRange and (Running_ or (Character:GetAttribute("Sprinting") == true and Vel.Magnitude < 0.5)) then
+					local FinishWith = Aural.Shooting.FinishWith or "Mix"
+					local DoDunk = FinishWith == "Dunk" or (FinishWith == "Mix" and math.random() > 0.4)
 					DunkHold, DunkSeen = os.clock(), false
 					AutoPending = os.clock()
 					AlignToBasket(Character)
-					Fire(Remotes.Shoot, { Shoot = true, Input = "E", UseSpace = true })
-					Fire(Remotes.Jump)
+					if DoDunk then
+						-- Dunk: press jump + UseSpace (normal dunk path)
+						Fire(Remotes.Shoot, { Shoot = true, Input = "E", UseSpace = true })
+						Fire(Remotes.Jump)
+					else
+						-- Layup: gather toward basket without jump/dunk input
+						Fire(Remotes.Shoot, { Shoot = true, Input = "E" })
+						-- Release DunkHold immediately so the meter runs normally
+						task.defer(function()
+							DunkHold, DunkSeen = nil, false
+							LastDunk = os.clock()
+						end)
+					end
 				end
 			end
 		end
@@ -15816,15 +16248,39 @@ do
 		end
 		if Aural.Shooting.AutoShoot and not DunkHold and not DunkNear and not Shot.Active and Character and HasBall(Character) and Character:GetAttribute("Action") == "" and os.clock() - LastAutoShot > 1.5 then
 			local Root, Goal = GetRoot(Character), GetGoal(Character)
-			if Root and Goal and not Ext.Contested(Character, Root) then
+			if Root and Goal then
 				local Distance = Flat(Goal - Root.Position).Magnitude
 				local InRange = Distance <= Aural.Shooting.ShootRange
 				local ThreeValid = (not Aural.Shooting.ThreePointOnly) or (Distance >= 21.5)
 				if InRange and ThreeValid then
-					LastAutoShot = os.clock()
-					AutoPending = os.clock()
-					AlignToBasket(Character)
-					Fire(Remotes.Shoot, { Shoot = true, Input = "E" })
+					local Contested = Ext.Contested(Character, Root)
+					local DefenderDist = GetNearestDefenderDist(Character, Root)
+					local MinDist = Aural.Shooting.ShootMinDefenderDist or 5
+
+					-- Shot quality: defender is too close to shoot comfortably
+					local DefenderTooClose = DefenderDist < MinDist
+
+					if Contested and DefenderTooClose then
+						-- Heavily contested: don't fire. Attempt to create separation first.
+						if Aural.Shooting.DriveDecision then
+							DoEscapeMove(Character, Goal, Root)
+						end
+						-- Back off the shot timer a little so we can try again after the move
+						LastAutoShot = os.clock() - 1.0
+					else
+						-- Open or lightly contested: take the shot with slight human-like timing variation
+						LastAutoShot = os.clock()
+						AutoPending = os.clock()
+						-- Randomize shot delay 0–250 ms so timing isn't perfectly robotic
+						local ShotDelay = math.random() * 0.25
+						local SnapCharacter = Character
+						task.delay(ShotDelay, function()
+							if not Running or not HasBall(SnapCharacter) then return end
+							if SnapCharacter:GetAttribute("Action") ~= "" then return end
+							AlignToBasket(SnapCharacter)
+							Fire(Remotes.Shoot, { Shoot = true, Input = "E" })
+						end)
+					end
 				end
 			end
 		end
@@ -16325,7 +16781,22 @@ do
 			if Player.SpeedBoost and not Legit then
 				Limit = math.max(Limit, Player.Speed)
 			end
-			local Speed = math.min(Offset.Magnitude * Aural.Defense.GuardStrength / 10, Limit)
+
+			-- Anti-blow-by: if the target is driving hard past our guard position (moving in a direction
+			-- that widens the offset) boost our recovery speed so we don't get left flat-footed.
+			local BlowByBoost = 1.0
+			if not Legit then
+				local TargetVel = Flat(Target.Root.AssemblyLinearVelocity)
+				if TargetVel.Magnitude > 3 and Offset.Magnitude > 1 then
+					-- A positive dot means the target is moving AWAY from our ideal guard position: blow-by
+					local BlowComponent = TargetVel.Unit:Dot(Offset.Unit)
+					if BlowComponent > 0.25 then
+						BlowByBoost = 1.0 + BlowComponent * 1.2  -- up to ~2.2x response speed
+					end
+				end
+			end
+
+			local Speed = math.min(Offset.Magnitude * Aural.Defense.GuardStrength / 10 * BlowByBoost, Limit)
 			local Wanted = Offset.Magnitude > 0.25 and Offset.Unit * Speed or Vector3.zero
 			if Legit then
 				-- Legit: game speeds only, and the change in velocity is capped at 60 studs/s^2
@@ -16336,6 +16807,9 @@ do
 				end
 			end
 			Velocity.Velocity = Wanted + Vector3.new(0, Current.Y, 0)
+			-- Mirror movement direction to the server so guard shuffle/run animation
+			-- plays instead of the floating idle that shows with velocity-only movement
+			Fire(Remotes.MoveDirection, Wanted.Magnitude > 0.1 and Wanted.Unit or Vector3.zero)
 			Ext.GuardState.Spot = Proxy.Position + Offset
 			Ext.GuardState.At = os.clock()
 			Ext.GuardAdjust(Velocity, Target, Offset)
@@ -16688,6 +17162,15 @@ do
 		local Horizontal = Flat(Current)
 		if Player.SpeedBoost and CanMove and Horizontal.Magnitude > 2 and Horizontal.Magnitude < Player.Speed then
 			Velocity.Velocity = Horizontal.Unit * Player.Speed + Vector3.new(0, Current.Y, 0)
+			-- Fire sprint so the game plays a run animation matching the boosted movement speed.
+			-- Without this the character looks like they're gliding/floating at walk pace.
+			if not Sprinting then
+				Sprinting = true
+				Fire(Remotes.Sprint, true)
+			end
+		elseif Player.SpeedBoost and Sprinting and (not CanMove or Horizontal.Magnitude <= 1) then
+			Sprinting = false
+			Fire(Remotes.Sprint, false)
 		end
 
 		-- // CFrame Speed
