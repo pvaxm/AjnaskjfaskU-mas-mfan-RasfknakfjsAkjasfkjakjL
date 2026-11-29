@@ -8428,7 +8428,7 @@ getgenv().Settings = {
         ShotDelayMin = 0.25, ShotDelayMax = 0.38, GreenChance = 0,
         ThreesOnly = false, AimAssist = false, EBLHop = false,
         ArcTableAuto = false, ArcTablePref = "Closest to 85",
-        AuralTrigger = "Jump", SilentAimButton = false
+        AuralTrigger = "Jump", SilentAimButton = false, SelfTimedEnabled = false
     },
     SelfPass = {
         Enabled = false, Keybind = "T", Power = 85, Distance = 50, Angle = 170, SelfPassButton = false
@@ -14346,7 +14346,8 @@ end
     function updateAuralTarget()
 if getgenv().__aural_passOverride then return end
         if not state.active or not s.Shooting.AuralEnabled then settarget(nil); return end
-        local clickMode = s.Shooting.AuralTrigger == "Click"
+        local selfTimedMode = s.Shooting.SelfTimedEnabled == true
+        local clickMode = not selfTimedMode and s.Shooting.AuralTrigger == "Click"
         if clickMode and not (UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
             or os.clock() - (state.lastClick or 0) < 0.8) then
             settarget(nil); return
@@ -14359,13 +14360,13 @@ if getgenv().__aural_passOverride then return end
         if hum.FloorMaterial ~= Enum.Material.Air and not hum.Jump then settarget(nil); return end
         local goal, distance = fastNearestGoal(root)
         if not goal then settarget(nil); return end
-        if s.Shooting.AuralAimAssist and not auralLookOk(goal) then settarget(nil); return end
+        if (selfTimedMode or s.Shooting.AuralAimAssist) and not auralLookOk(goal) then settarget(nil); return end
         local tableArc, tablePower = getTableShot(distance)
         if distance < AURAL_MIN_DIST or (distance > AURAL_MAX_DIST and not tablePower) then
             settarget(nil)
             return
         end
-        if clickMode then
+        if clickMode or selfTimedMode then
             local wanted = tablePower or 85
             if state.lastAuralPower ~= wanted then
                 state.lastAuralPower = wanted
@@ -14684,6 +14685,7 @@ function setupCharacterAural(char)
 
         if not s.Shooting.AuralEnabled then return end
         if s.Shooting.AuralTrigger == "Click" then return end -- Click mode: you shoot, the aim follows
+        if s.Shooting.SelfTimedEnabled then return end -- Self Timed: player clicks manually, aim handled in heartbeat
 if s.Shooting.ArmInMatch and not IsInMatch() then return end
         if not hasball(char) then return end
 
@@ -17638,6 +17640,7 @@ uiToggles.aural = auralsilent
 
 auralSection:AddToggle({ Name = "Only Arm In Match", Default = s.Shooting.ArmInMatch, Flag = "aural_arminmatch", Callback = function(value) s.Shooting.ArmInMatch = value end })
 auralSection:AddToggle({ Name = "Aim Assist", Default = s.Shooting.AuralAimAssist, Flag = "aural_aimassist", Callback = function(v) s.Shooting.AuralAimAssist = v end })
+auralSection:AddToggle({ Name = "Self Timed (click to release)", Default = s.Shooting.SelfTimedEnabled or false, Flag = "aural_selftimed", Callback = function(v) s.Shooting.SelfTimedEnabled = v end })
 auralSection:AddToggle({
     Name = "Bank shots",
     Default = s.Shooting.BankShots or false,
