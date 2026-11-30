@@ -2,6 +2,7 @@ local Blossom = loadstring(game:HttpGet("https://raw.githubusercontent.com/mmr13
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
@@ -21,15 +22,21 @@ local connections = {}
 
 local BASE_UPWARD_VELOCITY = 50
 local LAUNCH_OFFSET = 5
-local GOAL_OFFSET = Vector3.new(0, 0.5, 0)
+-- FIX 2: GOAL_OFFSET increased from 0.5 → 2.5; getGoalTarget() (below) uses Chaching
+-- position directly when available, falling back to goal.Position + GOAL_OFFSET.
+local GOAL_OFFSET = Vector3.new(0, 2.5, 0)
 local ARC_STYLE = "high"
+
+-- CHANGE 1: Click to Shoot state
+local CLICK_TO_SHOOT_ENABLED = false
+local lastClickShot = 0
+
 local MAX_FLIGHT_TIME = 4
 local MIN_FLIGHT_TIME = 0.025
 local ROOT_SAMPLES = 2000
 
 local AUTO_BODY_ENABLED = false
 local AUTO_GUARD_ENABLED = false
-local LEGIT_SHOTS_ENABLED = false
 local ANTI_TRAVEL_ENABLED = false
 local TEAM_CHECK = true
 local AUTO_BODY_MAX_DISTANCE = 80
@@ -1074,18 +1081,43 @@ local function calculateArc(rootPosition, goalPosition, power)
     if direction.Magnitude < 0.001 then return nil end
     direction = direction.Unit
 
-    for iteration = 1, 16 do
+    -- 24 iterations for robust convergence across all shot distances.
+    for iteration = 1, 24 do
         local launchPosition = rootPosition + direction * LAUNCH_OFFSET
         local delta = goalPosition - launchPosition
         local roots = getFlightTimes(delta, power)
         if #roots == 0 then return nil end
 
+        -- roots[1] = shorter flight time (lower/flatter arc).
+        -- roots[#roots] = longer flight time (higher arc).
+        -- Both are valid zero-crossings of trajectoryError — the trajectory physically
+        -- reaches the goal at each root time. Never blend between them: any intermediate
+        -- time is NOT a root, trajectoryError ≠ 0 there, and no valid trajectory exists.
         local flightTime = ARC_STYLE == "high" and roots[#roots] or roots[1]
+
         local requiredVelocity = delta / flightTime + Vector3.new(0, 0.5 * gravity * flightTime, 0)
         local adjustedDirection = (requiredVelocity - Vector3.new(0, BASE_UPWARD_VELOCITY, 0)) / power
 
         if adjustedDirection.Magnitude < 0.001 then return nil end
         direction = adjustedDirection.Unit
+    end
+
+    -- Reconciliation pass: the last solver iteration updated `direction`, which shifts
+    -- launchPosition, which changes delta and the roots for the final missDistance check.
+    -- One extra direction update from the final delta/flightTime closes that seam and
+    -- drives missDistance to near zero regardless of shot distance.
+    do
+        local lapRec = rootPosition + direction * LAUNCH_OFFSET
+        local deltaRec = goalPosition - lapRec
+        local rootsRec = getFlightTimes(deltaRec, power)
+        if rootsRec and #rootsRec > 0 then
+            local ftRec = ARC_STYLE == "high" and rootsRec[#rootsRec] or rootsRec[1]
+            local rvRec = deltaRec / ftRec + Vector3.new(0, 0.5 * gravity * ftRec, 0)
+            local adRec = (rvRec - Vector3.new(0, BASE_UPWARD_VELOCITY, 0)) / power
+            if adRec.Magnitude > 0.001 then
+                direction = adRec.Unit
+            end
+        end
     end
 
     local launchPosition = rootPosition + direction * LAUNCH_OFFSET
@@ -1095,6 +1127,8 @@ local function calculateArc(rootPosition, goalPosition, power)
 
     if #roots == 0 then return nil end
 
+    -- Select the valid root that matches the requested arc style.
+    -- roots[1] = low/flat arc, roots[#roots] = high arc. Both are correct trajectories.
     local flightTime = ARC_STYLE == "high" and roots[#roots] or roots[1]
     local predictedPosition = launchPosition + launchVelocity * flightTime - Vector3.new(0, 0.5 * gravity * flightTime ^ 2, 0)
     local missDistance = (goalPosition - predictedPosition).Magnitude
@@ -1108,6 +1142,38 @@ local function calculateArc(rootPosition, goalPosition, power)
         Angle = angle,
         MissDistance = missDistance
     }
+end
+
+-- FIX 2: getGoalTarget resolves the actual hoop center.
+-- The score sensor ("Chaching") is physically positioned at the inside of the hoop
+-- — its world position IS the hoop center. Using it directly eliminates the guess
+-- work of a fixed GOAL_OFFSET. Falls back to goal.Position + GOAL_OFFSET when no
+-- Chaching BasePart is discoverable on this goal.
+local function getGoalTarget(goalPart)
+    -- Direct child search (addGoalByName path: Chaching is a direct child of goalPart)
+    local chaching = goalPart:FindFirstChild("Chaching")
+    if not chaching then
+        -- Recursive search (addGoalFromChaching path: Chaching is deeper in the hierarchy)
+        chaching = goalPart:FindFirstChild("Chaching", true)
+    end
+    if chaching then
+        if chaching:IsA("BasePart") then
+            return chaching.Position + Vector3.new(0, 0.5, 0)
+        elseif chaching:IsA("Model") and chaching.PrimaryPart then
+            return chaching.PrimaryPart.Position + Vector3.new(0, 0.5, 0)
+        end
+    end
+    -- Also search the parent model (addGoalFromChaching case: goalPart is an ancestor,
+    -- Chaching lives elsewhere under the same model root)
+    local parent = goalPart.Parent
+    if parent then
+        local chachingInParent = parent:FindFirstChild("Chaching", true)
+        if chachingInParent and chachingInParent:IsA("BasePart") then
+            return chachingInParent.Position + Vector3.new(0, 0.5, 0)
+        end
+    end
+    -- Fallback: use goal part position + standard offset
+    return goalPart.Position + GOAL_OFFSET
 end
 
 local function shootAtGoal()
@@ -1147,39 +1213,32 @@ local function shootAtGoal()
         return
     end
 
-    local targetPosition = goal.Position + GOAL_OFFSET
+    -- FIX 2: Use getGoalTarget() for Chaching-based hoop-center resolution.
+    local targetPosition = getGoalTarget(goal)
 
-    if LEGIT_SHOTS_ENABLED then
-        local randomMode = math.random(1, 100)
-        if randomMode <= 20 then
-            -- High variance: wide miss
-            targetPosition = targetPosition + Vector3.new(math.random(-3, 3), math.random(1, 3), math.random(-2, 2))
-        elseif randomMode <= 50 then
-            -- Medium variance: moderate miss
-            targetPosition = targetPosition + Vector3.new(math.random(-2, 2), math.random(-1, 1), math.random(-2, 2))
-        elseif randomMode <= 80 then
-            -- FIX LS-1: math.random(-0.5, 0.5) is invalid Luau (non-integer args crash 30% of shots).
-            -- Replaced with math.random() zero-arg form (returns float 0–1) minus 0.5 for -0.5 to 0.5 range.
-            targetPosition = targetPosition + Vector3.new(math.random(-1, 1), math.random() - 0.5, math.random(-1, 1))
-        else
-            -- FIX LS-2: Previously this branch applied zero offset (perfect shot 20% of the time).
-            -- Now applies tiny sub-stud variance to maintain consistent legit feel across all shots.
-            targetPosition = targetPosition + Vector3.new(
-                (math.random() - 0.5) * 0.6,
-                (math.random() - 0.5) * 0.4,
-                (math.random() - 0.5) * 0.6
-            )
-        end
-    end
+    -- FIX 3: Account for player movement during network transit.
+    -- When the shot is processed server-side (~80 ms after firing), the player has moved.
+    -- We offset the solved launch position forward by velocity × latency so the arc
+    -- is computed for where the player will actually be, not where they were.
+    local playerVelocity = root.AssemblyLinearVelocity
+    local horizVel = Vector3.new(playerVelocity.X, 0, playerVelocity.Z)
+    local latencyEstimate = 0.08  -- 80 ms typical client-to-server round trip
+    local predictedRootPos = root.Position + horizVel * latencyEstimate
 
-    local solution = calculateArc(root.Position, targetPosition, power)
+    local solution = calculateArc(predictedRootPos, targetPosition, power)
 
     if not solution then
         setStatus("NO VALID ARC")
         return
     end
 
-    local allowedMiss = LEGIT_SHOTS_ENABLED and 4 or 0.3
+    -- allowedMiss is a convergence guard: how far the solved trajectory may deviate from
+    -- the goal and still be considered a valid shot. Solver floating-point error grows
+    -- with shot distance, so we scale the threshold rather than using a fixed 0.3 stud
+    -- limit that rejects valid long-range solutions.
+    --   ≤ 20 studs → 0.30  |  30 studs → 0.37  |  40 studs → 0.50  |  50 studs → 0.62
+    local shootDistance = (targetPosition - root.Position).Magnitude
+    local allowedMiss = math.max(0.3, shootDistance * 0.0125)
 
     if solution.MissDistance > allowedMiss then
         setStatus("INACCURATE")
@@ -1246,7 +1305,6 @@ local CFG_SUFFIX    = ".json"
 local CFG_AUTOLOAD  = "default"
 
 local cfgDefaults = {
-    LegitShots     = false,
     MaxPower       = false,
     JumpShot       = false,
     JumpShotDelay  = 0.32,
@@ -1261,6 +1319,8 @@ local cfgDefaults = {
     AutoGuard      = false,
     AntiTravel     = false,
     FpsBooster     = false,
+    ClickToShoot   = false,
+    ArcStyle       = "high",
 }
 
 local function getConfigNames()
@@ -1326,13 +1386,15 @@ local cfg = readConfigByName(CFG_AUTOLOAD) or (function()
     return t
 end)()
 
-LEGIT_SHOTS_ENABLED = cfg.LegitShots
-MAX_POWER_ENABLED   = cfg.MaxPower
-JUMP_SHOT_ENABLED   = cfg.JumpShot
-JUMP_SHOT_DELAY     = cfg.JumpShotDelay
-SPEED_VALUE         = cfg.SpeedValue
-JUMP_VALUE          = cfg.JumpValue
-FLY_SPEED           = cfg.FlySpeed
+-- Initialize all settings from loaded config
+MAX_POWER_ENABLED      = cfg.MaxPower
+JUMP_SHOT_ENABLED      = cfg.JumpShot
+JUMP_SHOT_DELAY        = cfg.JumpShotDelay
+SPEED_VALUE            = cfg.SpeedValue
+JUMP_VALUE             = cfg.JumpValue
+FLY_SPEED              = cfg.FlySpeed
+CLICK_TO_SHOOT_ENABLED = cfg.ClickToShoot
+ARC_STYLE              = cfg.ArcStyle or "high"
 
 -- Mobile shoot button: floating tap target that fires shootAtGoal() via SendTouchEvent
 -- Visible only when UIS.TouchEnabled is true (mobile device)
@@ -1392,6 +1454,43 @@ local function buildMobileShootButton()
 end
 
 task.defer(buildMobileShootButton)
+
+-- FIX 1: Click to Shoot input connection.
+-- Root cause: `if gameProcessed then return end` bailed before our handler ever fired.
+-- The game's own _Client_ Shooting.lua InputBegan handler (line 561) uses a v17 bypass:
+--   v17 = MB1 or ButtonR2
+--   if gameProcessed and (not v17 or not ball or blockedByGui()) then return end
+-- For MB1 + ball held, v17=true so the game proceeds even when gameProcessed=true.
+-- Our prior blanket guard never matched that behaviour, so Phenom never fired a shot.
+-- Fix: mirror the game's blockedByGui() logic — only reject MB1 when an interactive
+-- GUI element (GuiButton or TextBox, Visible + Active) is physically under the cursor.
+-- The menu-open and off-screen guards round out the check. Executor scripts have
+-- injection priority, so our shot fires first; the game's natural shot fires 0 ms
+-- later and is ignored by the server once the ball is already in flight.
+local clickToShootConn = UIS.InputBegan:Connect(function(input, gameProcessed)
+    if not CLICK_TO_SHOOT_ENABLED then return end
+    if not running then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    if UIS.TouchEnabled then return end
+
+    -- Mirror game's blockedByGui(): reject only genuine interactive UI elements.
+    if GuiService.MenuIsOpen or input.Position.Y < 0 then return end
+    local guiObjects = PlayerGui:GetGuiObjectsAtPosition(input.Position.X, input.Position.Y)
+    for _, obj in ipairs(guiObjects) do
+        if obj.Visible and obj.Active and (obj:IsA("GuiButton") or obj:IsA("TextBox")) then
+            return  -- Genuine UI click — don't fire
+        end
+    end
+
+    -- Debounce (shootAtGoal's cooldown handles the main rate limit)
+    local now = os.clock()
+    if now - lastClickShot < 0.1 then return end
+    lastClickShot = now
+
+    if not getHeldBall() then return end
+    shootAtGoal()
+end)
+table.insert(connections, clickToShootConn)
 
 local Window = Blossom.new({ Title = "Aural Hub", Script = "auralphenom.lua", Build = "basketball" })
 
@@ -1490,10 +1589,6 @@ ShootSection:Button({ Name = "Shoot at Goal", Callback = function()
     shootAtGoal()
 end })
 ShootSection:Divider()
-ShootSection:Toggle({ Name = "Legit Shots", Default = cfg.LegitShots, Keybind = Enum.KeyCode.RightShift, Callback = function(state)
-    LEGIT_SHOTS_ENABLED = state
-    cfg.LegitShots = state
-end })
 ShootSection:Toggle({ Name = "Max Power", Default = cfg.MaxPower, Callback = function(state)
     MAX_POWER_ENABLED = state
     cfg.MaxPower = state
@@ -1510,7 +1605,21 @@ ShootSection:Toggle({ Name = "Jump Shot", Default = cfg.JumpShot, Callback = fun
         jumpShotToken = jumpShotToken + 1
     end
 end })
+ShootSection:Toggle({ Name = "Click to Shoot", Default = cfg.ClickToShoot, Callback = function(state)
+    CLICK_TO_SHOOT_ENABLED = state
+    cfg.ClickToShoot = state
+end })
 
+-- CHANGE 6: ShootSection2 — added Arc Style dropdown before Jump Shot Delay slider
+ShootSection2:Dropdown({
+    Name     = "Arc Style",
+    Options  = { "High Arc", "Low Arc" },
+    Default  = (cfg.ArcStyle == "low") and "Low Arc" or "High Arc",
+    Callback = function(value)
+        ARC_STYLE    = (value == "Low Arc") and "low" or "high"
+        cfg.ArcStyle = ARC_STYLE
+    end,
+})
 ShootSection2:Slider({ Name = "Jump Shot Delay", Min = 0.05, Max = 1.5, Default = cfg.JumpShotDelay, Decimals = 2, Suffix = "s", Callback = function(value)
     JUMP_SHOT_DELAY = value
     cfg.JumpShotDelay = value
@@ -1523,7 +1632,9 @@ local JumpSection    = MoveTab:Section({ Name = "Jump",         Icon = "arrow-up
 local NoclipSection  = MoveTab:Section({ Name = "Noclip / Fly", Icon = "wind",      Side = 1 })
 local TravelSection  = MoveTab:Section({ Name = "Anti-Travel",  Icon = "globe",     Side = 2 })
 
-BodySection:Toggle({ Name = "Auto Body", Default = cfg.AutoBody, Keybind = Enum.KeyCode.B, Callback = function(state)
+-- FIX 5: Keybind parameter removed — all toggles start unassigned.
+-- User assigns keys via the UI; blank keybinds never fire accidentally.
+BodySection:Toggle({ Name = "Auto Body", Default = cfg.AutoBody, Callback = function(state)
     setAutoBody(state)
     cfg.AutoBody = state
 end })
@@ -1551,7 +1662,7 @@ task.defer(function()
     end
 end)
 
-GuardSection:Toggle({ Name = "Auto Guard", Default = cfg.AutoGuard, Keybind = Enum.KeyCode.Z, Callback = function(state)
+GuardSection:Toggle({ Name = "Auto Guard", Default = cfg.AutoGuard, Callback = function(state)
     setAutoGuard(state)
     cfg.AutoGuard = state
 end })
@@ -1574,11 +1685,11 @@ JumpSection:Slider({ Name = "Jump Height", Min = 7, Max = 200, Default = cfg.Jum
     cfg.JumpValue = value
 end })
 
-NoclipSection:Toggle({ Name = "Noclip", Default = cfg.Noclip, Keybind = Enum.KeyCode.N, Callback = function(state)
+NoclipSection:Toggle({ Name = "Noclip", Default = cfg.Noclip, Callback = function(state)
     setNoclip(state)
     cfg.Noclip = state
 end })
-NoclipSection:Toggle({ Name = "Fly", Default = cfg.Fly, Keybind = Enum.KeyCode.F, Callback = function(state)
+NoclipSection:Toggle({ Name = "Fly", Default = cfg.Fly, Callback = function(state)
     setFly(state)
     cfg.Fly = state
 end })
@@ -1587,7 +1698,7 @@ NoclipSection:Slider({ Name = "Fly Speed", Min = 10, Max = 150, Default = cfg.Fl
     cfg.FlySpeed = value
 end })
 
-TravelSection:Toggle({ Name = "Enabled", Default = cfg.AntiTravel, Keybind = Enum.KeyCode.F10, Callback = function(state)
+TravelSection:Toggle({ Name = "Enabled", Default = cfg.AntiTravel, Callback = function(state)
     ANTI_TRAVEL_ENABLED = state
     cfg.AntiTravel = state
     setupAntiTravel()
@@ -1604,13 +1715,14 @@ end })
 
 local function applyConfig(loaded)
     cfg = loaded
-    LEGIT_SHOTS_ENABLED = cfg.LegitShots
-    MAX_POWER_ENABLED   = cfg.MaxPower
-    JUMP_SHOT_ENABLED   = cfg.JumpShot
-    JUMP_SHOT_DELAY     = cfg.JumpShotDelay
-    SPEED_VALUE         = cfg.SpeedValue
-    JUMP_VALUE          = cfg.JumpValue
-    FLY_SPEED           = cfg.FlySpeed
+    MAX_POWER_ENABLED      = cfg.MaxPower
+    JUMP_SHOT_ENABLED      = cfg.JumpShot
+    JUMP_SHOT_DELAY        = cfg.JumpShotDelay
+    SPEED_VALUE            = cfg.SpeedValue
+    JUMP_VALUE             = cfg.JumpValue
+    FLY_SPEED              = cfg.FlySpeed
+    CLICK_TO_SHOOT_ENABLED = cfg.ClickToShoot
+    ARC_STYLE              = cfg.ArcStyle or "high"
     setSpeed(cfg.SpeedHack)
     setJump(cfg.HighJump)
     setNoclip(cfg.Noclip)
