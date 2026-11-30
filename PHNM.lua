@@ -1395,6 +1395,90 @@ task.defer(buildMobileShootButton)
 
 local Window = Blossom.new({ Title = "Aural Hub", Script = "auralphenom.lua", Build = "basketball" })
 
+-- Toggle button: draggable floating button to open/close the Blossom window
+local ToggleScreenGui = Instance.new("ScreenGui")
+ToggleScreenGui.Name = "AuralToggleGui"
+ToggleScreenGui.ResetOnSpawn = false
+ToggleScreenGui.DisplayOrder = 101
+ToggleScreenGui.IgnoreGuiInset = true
+ToggleScreenGui.Parent = (typeof(gethui) == "function" and gethui()) or PlayerGui
+
+local ToggleButton = Instance.new("ImageButton")
+ToggleButton.Name = "ToggleButton"
+ToggleButton.Size = UDim2.fromOffset(55, 55)
+ToggleButton.Position = UDim2.new(0, 20, 0.5, -27)
+ToggleButton.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+ToggleButton.Image = "rbxassetid://85594717889924"
+ToggleButton.ScaleType = Enum.ScaleType.Fit
+ToggleButton.Parent = ToggleScreenGui
+
+local ToggleCorner = Instance.new("UICorner")
+ToggleCorner.CornerRadius = UDim.new(0, 12)
+ToggleCorner.Parent = ToggleButton
+
+local ToggleStroke = Instance.new("UIStroke")
+ToggleStroke.Thickness = 1.5
+ToggleStroke.Transparency = 0.2
+ToggleStroke.Parent = ToggleButton
+
+local DRAG_THRESHOLD = 8
+local activeInput, dragStart, startPosition, moved = nil, nil, nil, false
+
+local function updateToggleVisual()
+    local vis = false
+    pcall(function()
+        local mainGui = PlayerGui:FindFirstChild("BlossomGui") or PlayerGui:FindFirstChild("Blossom")
+        if mainGui then vis = mainGui.Enabled end
+    end)
+    ToggleButton.BackgroundColor3 = vis
+        and Color3.fromRGB(60, 60, 60) or Color3.fromRGB(35, 35, 35)
+end
+updateToggleVisual()
+
+task.spawn(function()
+    while ToggleScreenGui.Parent do
+        updateToggleVisual()
+        task.wait(0.2)
+    end
+end)
+
+ToggleButton.InputBegan:Connect(function(input)
+    if activeInput then return end
+    if input.UserInputType ~= Enum.UserInputType.Touch
+        and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    activeInput = input
+    moved = false
+    dragStart = input.Position
+    startPosition = ToggleButton.Position
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if input ~= activeInput then return end
+    local delta = input.Position - dragStart
+    if not moved and delta.Magnitude >= DRAG_THRESHOLD then moved = true end
+    if moved then
+        ToggleButton.Position = UDim2.new(
+            startPosition.X.Scale, startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
+        )
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input ~= activeInput then return end
+    activeInput = nil
+    if not moved then
+        pcall(function() Window:Toggle() end)
+        updateToggleVisual()
+    end
+end)
+
+table.insert(connections, PlayerGui.ChildRemoved:Connect(function(child)
+    if child and child.Name == "AuralToggleGui" then
+        ToggleScreenGui = nil
+    end
+end))
+
 local ShootTab    = Window:Tab({ Name = "Shoot",    Icon = "target" })
 local MoveTab     = Window:Tab({ Name = "Movement", Icon = "zap"    })
 local SettingsTab = Window:Tab({ Name = "Settings", Icon = "gear"   })
@@ -1655,6 +1739,11 @@ local function cleanup()
         pcall(function() mobileShootGui:Destroy() end)
         mobileShootGui = nil
         mobileShootButtonFrame = nil
+    end
+
+    if ToggleScreenGui then
+        pcall(function() ToggleScreenGui:Destroy() end)
+        ToggleScreenGui = nil
     end
 
     restoreFps()
