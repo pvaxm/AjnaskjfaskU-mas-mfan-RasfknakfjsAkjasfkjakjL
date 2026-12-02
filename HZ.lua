@@ -43,22 +43,22 @@ for _, actor in pairs(getactors()) do
         end;
 
         local original;
-        original = hookfunction(reporter[0], function(...)
+        original = hookfunction(reporter[0], newcclosure(function(...)
             local event = ...;
-
-            -- Log what the hooked function receives
-            --warn("[bypass] arguments", ...);
-            if type(event) == "string" then
-                --warn("[bypass] string:", event);
-            end;
 
             local is_report = (type(event) == "string") and (event:find("anticheat") ~= nil);
 
             if not is_report then
                 return original(...);
             end;
-            -- is_report is true: block directly, return nil
-        end);
+
+            return "133572428:ping:";
+        end));
+
+        -- Hide the hooked function from stack traces (if the executor supports it)
+        if setstackhidden then
+            pcall(setstackhidden, reporter[0], true);
+        end;
     ]]);
 end;
 
@@ -98,13 +98,13 @@ end
 
 local AuralV2 = (function()
 
-local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
-local TextService = game:GetService("TextService")
-local ContentProvider = game:GetService("ContentProvider")
-local Lighting = game:GetService("Lighting")
-local RunService = game:GetService("RunService")
+local Players = cloneref(game:GetService("Players"))
+local UserInputService = cloneref(game:GetService("UserInputService"))
+local TweenService = cloneref(game:GetService("TweenService"))
+local TextService = cloneref(game:GetService("TextService"))
+local ContentProvider = cloneref(game:GetService("ContentProvider"))
+local Lighting = cloneref(game:GetService("Lighting"))
+local RunService = cloneref(game:GetService("RunService"))
 local LucideIcons = {}
 pcall(function()
 	local src = game:HttpGet(LPH_ENCSTR("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/src/Icons.lua"))
@@ -12444,10 +12444,10 @@ end
             local connections = getconnections(ReplicatedStorage.Remotes.goalEvent.OnClientEvent)
             if connections and connections[1] then
                 local old
-                old = hookfunction(connections[1].Function, function(Player, Court, Goal, XYZ, GoalEffect, Unknown)
+                old = hookfunction(connections[1].Function, newcclosure(function(Player, Court, Goal, XYZ, GoalEffect, Unknown)
                     if Player == Client and s.Goal.Enabled then GoalEffect = Effects[s.Goal.CurrentEffect].Value end
                     return old(Player, Court, Goal, XYZ, GoalEffect, Unknown)
-                end)
+                end))
                 goalEventHook = old
             end
         end)
@@ -14434,44 +14434,85 @@ local function aimcframe()
     if v and head then return CFrame.new(head.Position, v) end
 end
 pcall(function()
-    local oldrender
-    oldrender = hookfunction(camera.GetRenderCFrame, function(self, ...) return aimcframe() or oldrender(self, ...) end)
-    local oldscreen
-    oldscreen = hookfunction(camera.ScreenPointToRay, function(self, ...)
-        local v = aimcframe()
-        if v then return Ray.new(v.Position, v.LookVector) end
-        return oldscreen(self, ...)
-    end)
-    local oldviewport
-    oldviewport = hookfunction(camera.ViewportPointToRay, function(self, ...)
-        local v = aimcframe()
-        if v then return Ray.new(v.Position, v.LookVector) end
-        return oldviewport(self, ...)
-    end)
-    local cameradata = registry:GetSharedTable("CameraData")
-    local history = cameradata.CameraHistory
-    local meta = getrawmetatable(cameradata)
-    local oldnewindex
-    oldnewindex = hookfunction(meta.__newindex, newcclosure(function(tab, key, value)
-        local current = tab == cameradata and key == "CameraCFrame"
-        local previous = history ~= nil and tab == history and type(key) == "number"
-        local aimed = aimcframe()
-        if aimed and (current or previous) then return oldnewindex(tab, key, aimed) end
-        return oldnewindex(tab, key, value)
-    end))
+    local hooked = {};
+
+    local function hide(fn)
+        if setstackhidden then pcall(setstackhidden, fn, true) end;
+    end;
+
+    local function already(fn)
+        if hooked[fn] then return true end;
+        return false;
+    end;
+
+    local oldrender;
+    if camera.GetRenderCFrame and not already(camera.GetRenderCFrame) then
+        oldrender = hookfunction(camera.GetRenderCFrame, newcclosure(function(self, ...)
+            return aimcframe() or oldrender(self, ...);
+        end));
+        hooked[camera.GetRenderCFrame] = true;
+        hide(camera.GetRenderCFrame);
+    end;
+
+    local oldscreen;
+    if camera.ScreenPointToRay and not already(camera.ScreenPointToRay) then
+        oldscreen = hookfunction(camera.ScreenPointToRay, newcclosure(function(self, ...)
+            local v = aimcframe();
+            if v then return Ray.new(v.Position, v.LookVector) end;
+            return oldscreen(self, ...);
+        end));
+        hooked[camera.ScreenPointToRay] = true;
+        hide(camera.ScreenPointToRay);
+    end;
+
+    local oldviewport;
+    if camera.ViewportPointToRay and not already(camera.ViewportPointToRay) then
+        oldviewport = hookfunction(camera.ViewportPointToRay, newcclosure(function(self, ...)
+            local v = aimcframe();
+            if v then return Ray.new(v.Position, v.LookVector) end;
+            return oldviewport(self, ...);
+        end));
+        hooked[camera.ViewportPointToRay] = true;
+        hide(camera.ViewportPointToRay);
+    end;
+
+    local cameradata = registry:GetSharedTable("CameraData");
+    if cameradata then
+        local history = cameradata.CameraHistory;
+        local meta = getrawmetatable(cameradata);
+        if meta and meta.__newindex and not already(meta.__newindex) then
+            local oldnewindex;
+            oldnewindex = hookfunction(meta.__newindex, newcclosure(function(tab, key, value)
+                local current  = (tab == cameradata) and (key == "CameraCFrame");
+                local previous = (history ~= nil) and (tab == history) and (type(key) == "number");
+                local aimed = aimcframe();
+                if aimed and (current or previous) then
+                    return oldnewindex(tab, key, aimed);
+                end;
+                return oldnewindex(tab, key, value);
+            end));
+            hooked[meta.__newindex] = true;
+            hide(meta.__newindex);
+        end;
+    end;
 end)
 ]==]
 
 do
     function hookmain()
         pcall(function()
+            if state.oldnewindex then return end
+
             state.actorname = "sa" .. tostring(math.floor(os.clock() * 100000)) .. tostring(math.random(10000, 99999))
             state.actorst = SharedTableRegistry:GetSharedTable(state.actorname)
             state.actorst.t = nil
 
             local cameradata = SharedTableRegistry:GetSharedTable("CameraData")
+            if not cameradata then return end
+
             local history = cameradata.CameraHistory
             local meta = getrawmetatable(cameradata)
+            if not meta or not meta.__newindex then return end
 
             state.oldnewindex = hookfunction(meta.__newindex, newcclosure(function(tab, key, value)
                 local current  = tab == cameradata and key == "CameraCFrame"
@@ -14486,6 +14527,8 @@ do
                 end
                 return state.oldnewindex(tab, key, value)
             end))
+
+            if setstackhidden then pcall(setstackhidden, meta.__newindex, true) end
         end)
     end
 end
