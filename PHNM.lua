@@ -1649,6 +1649,7 @@ end)
 table.insert(connections, clickToShootConn)
 
 local Window = Blossom.new({ Title = "Aural Hub", Script = "auralphenom.lua", Build = "basketball" })
+task.defer(function() pcall(function() Window.Watermark.Visible = false end) end)
 
 local ToggleScreenGui = Instance.new("ScreenGui")
 ToggleScreenGui.Name = "AuralToggleGui"
