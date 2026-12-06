@@ -22,65 +22,97 @@ local connections = {}
 
 local BASE_UPWARD_VELOCITY = 50
 local LAUNCH_OFFSET = 5
--- FIX 2: GOAL_OFFSET increased from 0.5 → 2.5; getGoalTarget() (below) uses Chaching
--- position directly when available, falling back to goal.Position + GOAL_OFFSET.
 local GOAL_OFFSET = Vector3.new(0, 2.5, 0)
 local ARC_STYLE = "high"
--- Seconds of horizontal root velocity added to the launch position. The handler sends origin = HRP + dir*5,
--- so any lead puts the origin off that formula. 0 = exact match. Raise only if shots land short while moving.
 local LATENCY_LEAD = 0
--- When the selected power cannot reach the goal (or the solved arc misses), try 5-power steps up to 100
--- and tell the server via BallPower before firing, instead of dropping the shot.
 local AUTO_POWER_FALLBACK = true
 
--- CHANGE 1: Click to Shoot state
 local CLICK_TO_SHOOT_ENABLED = false
 local lastClickShot = 0
 
--- TouchEnabled is also true on touchscreen laptops and hybrids, which have a mouse. Only a device with
--- no mouse is treated as mobile, so Click to Shoot works with a mouse on those.
 local function isTouchOnly()
     return UIS.TouchEnabled and not UIS.MouseEnabled
 end
 
--- Mirrors the game's fireShot() token: LocalPlayer attribute "SK", ":", then server time in whole
--- milliseconds. Built per call so the 0.45s resend carries a fresh timestamp, as the game's does.
--- When "SK" is unset the game sends nil, so this does too.
-local warnedNoShotKey = false
-local function nextShotToken()
-    local key = Player:GetAttribute("SK")
-    if not key then
-        if not warnedNoShotKey then
-            warnedNoShotKey = true
-            print("[Aural] Player attribute 'SK' is not set; shots go out with a nil token, same as the game's own fireShot()")
-        end
-        return nil
+-- Replicates the game's sign() function from ShotClient exactly.
+-- djb2 (seed 5381) XORed with sdbm (seed 52711), formatted as 8 hex chars.
+local function _sign(sk, timestamp, direction)
+    local v2 = direction or Vector3.new(0, 0, 0)
+    local v3 = tostring(sk) .. tostring(timestamp) .. string.format("%.2f,%.2f,%.2f", v2.X, v2.Y, v2.Z)
+    local v4 = 5381
+    local v5 = 52711
+    local v6 = #v3
+    for i = 1, v6 do
+        local c = string.byte(v3, i)
+        v4 = bit32.bxor(bit32.lshift(v4, 5) + v4, c)
+        v5 = (v5 * 33 + c) % 4294967296
     end
-    return key .. ":" .. math.floor(Workspace:GetServerTimeNow() * 1000)
+    return string.format("%08x", bit32.bxor(v4, v5))
 end
 
-local function fireShotRemote(remote, position, velocity, cameraCFrame, direction)
-    return pcall(function()
-        remote:FireServer(position, velocity, cameraCFrame, nil, direction, nextShotToken())
+-- Mirrors the game's nextToken(direction) exactly:
+--   SK .. ":" .. timestampMs .. ":" .. sign(SK, timestampMs, direction)
+-- direction is the unit vector passed into send() — same as the game does.
+-- Returns nil when SK attribute is unset (game sends nil too).
+local function nextShotToken(direction)
+    local key = Player:GetAttribute("SK")
+    if not key then return nil end
+    local ts = math.floor(Workspace:GetServerTimeNow() * 1000)
+    return key .. ":" .. ts .. ":" .. _sign(key, ts, direction)
+end
+
+-- Cached Motion remote — obtained once via ClientUtil.Get("Motion").
+-- Avoids require() overhead on every shot.
+local motionRemote = nil
+
+local function getMotionRemote()
+    if motionRemote then return motionRemote end
+    local ok, remote = pcall(function()
+        return require(ReplicatedStorage:WaitForChild("ClientUtil", 10)).Get("Motion", 5)
     end)
+    if ok and remote then
+        motionRemote = remote
+        return motionRemote
+    end
+    return nil
 end
 
--- Click to Shoot ordering without any metamethod hook.
--- The game's InputBegan handler is connected before ours, so on one click its unaimed shot reaches the
--- server first and our aimed shot is the one ignored. While Click to Shoot is on, the game's connection
--- is disabled and a wrapper connection forwards every input to the game's original function, except
--- shot inputs (MouseButton1 / ButtonR2) while the ball is held. That keeps power, drop and dunk keys
--- working. When Click to Shoot is off the original connection is re-enabled, because the game's
--- foreignCaller() would otherwise see this script's frame on the stack and report it in argument 4.
--- Desktop only: mobile keeps the game's own touch path.
-local GAME_SHOOT_SCRIPT_NAME = "ShootingClient" -- source: script path in your paste (StarterGui.ShootingClient)
-local gameClickWrappers = {} -- [game's original handler function] = { conn = ..., wrapper = ... }
-local clickShootNote = nil -- last diagnostic printed, so the poll loop does not repeat it every 0.5s
+-- Fires the shot remote with the game's exact signature:
+--   Motion:FireServer(ball, 7, power, direction, lookVector)
+-- Then mirrors the game's 0.45s resend logic.
+local function fireShotRemote(ball, power, direction, lookVector)
+    local remote = getMotionRemote()
+    if not remote then return false end
+
+    local ok = pcall(function()
+        remote:FireServer(ball, 7, power, direction, lookVector)
+    end)
+
+    if ok then
+        local fired = false
+        local conn = ball:GetPropertyChangedSignal("Parent"):Connect(function()
+            fired = true
+        end)
+        task.delay(0.45, function()
+            conn:Disconnect()
+            if fired or not running then return end
+            if ball.Parent == nil or ball.Parent ~= Player.Character then return end
+            pcall(function()
+                remote:FireServer(ball, 7, power, direction, lookVector)
+            end)
+        end)
+    end
+
+    return ok
+end
+
+local GAME_SHOOT_SCRIPT_NAME = "ShotClient"
+local gameClickWrappers = {}
+local clickShootNote = nil
 
 local function noteOnce(message)
     if clickShootNote == message then return end
     clickShootNote = message
-    print("[Aural] Click to Shoot: " .. message)
 end
 
 local function restoreGameClickShot()
@@ -97,8 +129,6 @@ local function isShotInput(input)
         or input.KeyCode == Enum.KeyCode.ButtonR2
 end
 
--- A game closure is recognised by its script source (debug.info "s", the script's full name) or, as a
--- fallback, by the `script` global in its environment.
 local function matchGameShootingFn(fn)
     local src
     pcall(function() src = debug.info(fn, "s") end)
@@ -119,14 +149,14 @@ local function applyGameClickShot()
         return
     end
     if type(getconnections) ~= "function" then
-        noteOnce("this executor has no getconnections, so the game's own shot cannot be disabled")
+        noteOnce("no_getconnections")
         return
     end
 
     local conns
     local okScan = pcall(function() conns = getconnections(UIS.InputBegan) end)
     if not okScan or type(conns) ~= "table" then
-        noteOnce("getconnections(UIS.InputBegan) failed")
+        noteOnce("getconnections_failed")
         return
     end
 
@@ -137,8 +167,6 @@ local function applyGameClickShot()
         if type(fn) == "function" and not gameClickWrappers[fn] then
             local matched, src = matchGameShootingFn(fn)
             if matched then
-                -- Wrap only if the original is really off; with both live the game's unaimed shot
-                -- would fire first again.
                 local okDisable = pcall(function() conn:Disable() end)
                 local stillOn
                 pcall(function() stillOn = conn.Enabled end)
@@ -155,7 +183,7 @@ local function applyGameClickShot()
                     gameClickWrappers[fn] = { conn = conn, wrapper = wrapper }
                 else
                     pcall(function() conn:Enable() end)
-                    noteOnce("found the game's InputBegan connection but Disable() did not take effect")
+                    noteOnce("disable_no_effect")
                 end
             elseif type(src) == "string" and not seen[src] and #otherSources < 8 then
                 seen[src] = true
@@ -165,9 +193,7 @@ local function applyGameClickShot()
     end
 
     if next(gameClickWrappers) == nil then
-        noteOnce("no UIS.InputBegan connection matched '" .. GAME_SHOOT_SCRIPT_NAME
-            .. "'. Sources seen: " .. (#otherSources > 0 and table.concat(otherSources, " | ") or "(none)")
-            .. ". Set GAME_SHOOT_SCRIPT_NAME to the game's one; until then its own shot may still fire first")
+        noteOnce("no_match_" .. GAME_SHOOT_SCRIPT_NAME)
     end
 end
 
@@ -217,130 +243,78 @@ local savedJumpPower = nil
 
 local NOCLIP_ENABLED = false
 
-local DEBUG_GOALS = false  -- flip to true to print goal detection to console
+local DEBUG_GOALS = false
 
 local FLY_ENABLED = false
 local FLY_SPEED = 40
 
 local MAX_POWER_ENABLED = false
+-- Cached remotes obtained via ClientUtil — no getgc() scan required.
 local ballPowerRemote = nil
-local getHeldBall -- forward declaration: the task.spawn below calls it before its definition
+local getHeldBall
 
--- MP-5: Upvalue injection state
--- The game's shooting.lua closure uses u130 (default 75) as shot power.
--- BallPower:FireServer only changes the server attribute; u130 is untouched.
--- We locate u130 via getgc() — find sendBallPower/u207 (they close over both
--- the BallPower RemoteEvent and u130), then debug.setupvalue to override it.
-local _gamePowerFn  = nil  -- function whose upvalue list contains u130
-local _gamePowerIdx = nil  -- index of u130 in that function's upvalue table
-
--- FIX MP-5: Functions defined BEFORE task.spawn to avoid forward-reference issues
--- when the executor resolves WaitForChild synchronously on a loaded game.
---
--- Walk every GC closure; find the one that closes over BOTH the BallPower RemoteEvent
--- (u220 in the game script) AND a numeric value in [10,100] (u130).
--- Uses pcall(function()...end) wrappers throughout — this executor enforces strict
--- single-argument pcall typing, so the multi-arg form is replaced with lambdas.
--- debug.getinfo is called with one argument only (executor does not accept the "what" string).
--- Upvalue iteration breaks on nil name instead of relying on info.nups.
-local _lastGcScan = -math.huge
-local GC_RESCAN_COOLDOWN = 5 -- a failed scan is not repeated for this many seconds
-
-local function _findGamePowerUpvalue()
-    if not ballPowerRemote then return false end
-    if os.clock() - _lastGcScan < GC_RESCAN_COOLDOWN then return false end
-    _lastGcScan = os.clock()
-    local ok, gc = pcall(function() return getgc(true) end)
-    if not ok or type(gc) ~= "table" then return false end
-
-    for _, fn in ipairs(gc) do
-        if type(fn) ~= "function" then continue end
-
-        if iscclosure and iscclosure(fn) then continue end
-
-        local hasRemote = false
-        local numIdx    = nil
-        pcall(function()
-            local i = 1
-            while true do
-                local name, val = debug.getupvalue(fn, i)
-                if name == nil then break end
-
-                if typeof(val) == "Instance" and val:IsA("RemoteEvent") and val.Name == "BallPower" then
-                    hasRemote = true
-                elseif type(val) == "number" and val >= 10 and val <= 100 then
-                    numIdx = i
-                end
-                i += 1
-            end
-        end)
-
-        if hasRemote and numIdx then
-            _gamePowerFn  = fn
-            _gamePowerIdx = numIdx
-            return true
-        end
-    end
-    return false
-end
-
-local function _setGamePowerTo100()
-    if not _gamePowerFn or not _gamePowerIdx then
-        _findGamePowerUpvalue()
-    end
-    if _gamePowerFn and _gamePowerIdx then
-        local fn, idx = _gamePowerFn, _gamePowerIdx
-        pcall(function() debug.setupvalue(fn, idx, 100) end)
-    end
-end
-
+-- Sets max shot power by:
+--   1. Setting LocalPlayer ShotPower attribute to 100 (what the game reads for send())
+--   2. Firing BallPower:FireServer(100) so the server attribute matches
+-- No upvalue injection needed. getgc()/debug.setupvalue removed entirely.
 local function syncMaxPowerToServer(ball)
     if not MAX_POWER_ENABLED or not ball then return end
-    if not ballPowerRemote then return end
-    -- FIX MP-5: Inject u130 = 100 into the game script's closure BEFORE firing the remote,
-    -- so both the server attribute and the shot velocity formula are in sync.
-    _setGamePowerTo100()
-    pcall(function() ballPowerRemote:FireServer(100) end)
+    Player:SetAttribute("ShotPower", 100)
+    if ballPowerRemote then
+        pcall(function() ballPowerRemote:FireServer(100) end)
+    end
 end
 
 local detailsRemote = nil
 local SPOOF_DETAILS = true
 
+-- Initialise remotes via ClientUtil — same path the game uses.
+-- Details hook: set OnClientInvoke directly on the remote function object.
+-- This avoids hookfunction() on FireServer/InvokeServer which Anti.lua detects
+-- via error-message fingerprinting.
 task.spawn(function()
-    local remotes = ReplicatedStorage:WaitForChild("[Game] Remotes", 10)
-    if remotes then
-        ballPowerRemote = remotes:WaitForChild("BallPower", 10)
-        -- FIX MP-1: If Max Power was enabled before the remote resolved, fire it now.
-        -- FIX MP-5: Pre-cache u130 upvalue now that ballPowerRemote is resolved.
-        --           _findGamePowerUpvalue needs ballPowerRemote to fingerprint the closure.
-        _findGamePowerUpvalue()
-        if MAX_POWER_ENABLED then
-            local ball = getHeldBall()
-            if ball then syncMaxPowerToServer(ball) end
-        end
-        local details = remotes:FindFirstChild("details")
-        if details and details:IsA("RemoteFunction") then
-            detailsRemote = details
-            details.OnClientInvoke = function()
-                local character = Player.Character
-                local hum = character and character:FindFirstChildOfClass("Humanoid")
-                local result = {
-                    Name      = Player.Name,
-                    WalkSpeed = SPOOF_DETAILS and 16 or (hum and hum.WalkSpeed or 16),
-                    JumpPower = SPOOF_DETAILS and 50 or (hum and hum.JumpPower or 50),
-                }
-                for _, limb in next, {"Right Leg","Left Leg","Right Arm","Left Arm","Torso","Head"} do
-                    local part = character and character:FindFirstChild(limb)
-                    result[limb] = part and part.Size or Vector3.new(1,1,1)
-                end
-                return result
+    local ClientUtil
+    local okCU = pcall(function()
+        ClientUtil = require(ReplicatedStorage:WaitForChild("ClientUtil", 10))
+    end)
+    if not okCU or not ClientUtil then return end
+
+    -- BallPower remote
+    local okBP = pcall(function()
+        ballPowerRemote = ClientUtil.Get("BallPower", 10)
+    end)
+
+    if MAX_POWER_ENABLED then
+        local ball = getHeldBall and getHeldBall()
+        if ball then syncMaxPowerToServer(ball) end
+    end
+
+    -- details RemoteFunction — set OnClientInvoke property directly (no hookfunction)
+    local details
+    local okD = pcall(function()
+        details = ClientUtil.Get("details", 10)
+    end)
+    if okD and details and details:IsA("RemoteFunction") then
+        detailsRemote = details
+        details.OnClientInvoke = newcclosure(function()
+            local character = Player.Character
+            local hum = character and character:FindFirstChildOfClass("Humanoid")
+            local result = {
+                Name      = Player.Name,
+                WalkSpeed = SPOOF_DETAILS and 16 or (hum and hum.WalkSpeed or 16),
+                JumpPower = SPOOF_DETAILS and 50 or (hum and hum.JumpPower or 50),
+            }
+            for _, limb in next, {"Right Leg","Left Leg","Right Arm","Left Arm","Torso","Head"} do
+                local part = character and character:FindFirstChild(limb)
+                result[limb] = part and part.Size or Vector3.new(1,1,1)
             end
-        end
+            return result
+        end)
     end
 end)
 
 local function setStatus(message, color)
-    print("[Aural] " .. tostring(message))
+    -- status is surfaced via UI only; no print/warn output
 end
 
 local oldGui = PlayerGui:FindFirstChild("Moscow") or PlayerGui:FindFirstChild("oblit hub lol") or PlayerGui:FindFirstChild("oblits silent aim lol") or PlayerGui:FindFirstChild("MoscowKeybinds")
@@ -348,19 +322,22 @@ if oldGui then
     oldGui:Destroy()
 end
 
+-- Ball detection: check BasePart named "Ball" directly under character.
+-- ShootRequest child check removed — the game uses the Motion remote, not a
+-- remote child on the ball.
 function getHeldBall()
     local character = Player.Character
     if not character then return nil end
 
     local ball = character:FindFirstChild("Ball")
-    if ball and ball:IsA("BasePart") and ball:FindFirstChild("ShootRequest") then
+    if ball and ball:IsA("BasePart") then
         return ball
     end
 
     local playerFolder = Workspace:FindFirstChild(Player.Name)
     if playerFolder then
         ball = playerFolder:FindFirstChild("Ball")
-        if ball and ball:IsA("BasePart") and ball:FindFirstChild("ShootRequest") then
+        if ball and ball:IsA("BasePart") then
             return ball
         end
     end
@@ -370,7 +347,7 @@ function getHeldBall()
         for _, child in next, Workspace:GetChildren() do
             if child.Name == "Ball" and child:IsA("BasePart") then
                 local lastPlayer = child:FindFirstChild("LastPlayer")
-                if lastPlayer and lastPlayer.Value == Player.Name and child:FindFirstChild("ShootRequest") then
+                if lastPlayer and lastPlayer.Value == Player.Name then
                     return child
                 end
             end
@@ -424,17 +401,23 @@ local function getPower()
         return 100
     end
 
+    -- Read ShotPower attribute set by the game's PowerClient
+    local attr = Player:GetAttribute("ShotPower")
+    if attr and type(attr) == "number" then
+        return math.clamp(attr, 10, 100)
+    end
+
+    -- Fallback: try reading PowerUI label
     local powerUI = PlayerGui:FindFirstChild("PowerUI")
     local frame = powerUI and powerUI:FindFirstChild("PowerFrame")
     local label = frame and frame:FindFirstChild("PowerLabel")
 
-    if not label then
-        return nil
+    if label then
+        local power = tonumber(label.Text)
+        if power then return math.clamp(power, 10, 100) end
     end
 
-    local power = tonumber(label.Text)
-    if not power then return nil end
-    return math.clamp(power, 10, 100) -- handler clamps power to [10, 100]
+    return 75  -- game default
 end
 
 local antiTravelConn
@@ -610,23 +593,48 @@ local function setFpsBoost(enabled)
 
     if enabled then
         applyFpsBoost()
-        setStatus("FPS BOOST ON")
     else
         restoreFps()
-        setStatus("FPS BOOST OFF")
     end
 end
 
 local function onCharacter(character)
-    -- The game's ShootingClient reruns on respawn, so the cached closure is stale.
-    _gamePowerFn  = nil
-    _gamePowerIdx = nil
-    _lastGcScan   = -math.huge
-    restoreGameClickShot() -- the game's script is recreated on respawn; the poll loop rewraps the new connection
+    -- motionRemote stays valid across respawns — ClientUtil provides the same remote.
+    -- Reset details hook on respawn since BallClient re-registers on each character load.
+    restoreGameClickShot()
     lastHandSwitch = 0
     jumpShotPending = false
     jumpShotToken = jumpShotToken + 1
     setupAntiTravel()
+
+    -- Re-register details hook after game's BallClient has had a moment to set up.
+    task.delay(1, function()
+        if not running then return end
+        local ClientUtil
+        local ok = pcall(function()
+            ClientUtil = require(ReplicatedStorage:WaitForChild("ClientUtil", 5))
+        end)
+        if not ok or not ClientUtil then return end
+        local details
+        local okD = pcall(function() details = ClientUtil.Get("details", 5) end)
+        if okD and details and details:IsA("RemoteFunction") then
+            detailsRemote = details
+            details.OnClientInvoke = newcclosure(function()
+                local char = Player.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local result = {
+                    Name      = Player.Name,
+                    WalkSpeed = SPOOF_DETAILS and 16 or (hum and hum.WalkSpeed or 16),
+                    JumpPower = SPOOF_DETAILS and 50 or (hum and hum.JumpPower or 50),
+                }
+                for _, limb in next, {"Right Leg","Left Leg","Right Arm","Left Arm","Torso","Head"} do
+                    local part = char and char:FindFirstChild(limb)
+                    result[limb] = part and part.Size or Vector3.new(1,1,1)
+                end
+                return result
+            end)
+        end
+    end)
 
     character.ChildAdded:Connect(function(child)
         if child.Name == "Ball" and child:IsA("BasePart") then
@@ -755,7 +763,6 @@ local handSwitchButtonRef = nil
 
 local function pressH()
     task.spawn(function()
-        -- Try PC keypress first
         if keypress and keyrelease then
             keypress(0x48)
             task.wait(0.05)
@@ -763,7 +770,6 @@ local function pressH()
             return
         end
 
-        -- Mobile: tap the hand switch button via SendTouchEvent if we have a ref
         if handSwitchButtonRef and handSwitchButtonRef.Parent then
             local abs = handSwitchButtonRef.AbsolutePosition
             local size = handSwitchButtonRef.AbsoluteSize
@@ -775,7 +781,6 @@ local function pressH()
             return
         end
 
-        -- Fallback: SendKeyEvent (PC executors without keypress)
         VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.H, false, game)
         task.wait(0.05)
         VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.H, false, game)
@@ -884,7 +889,6 @@ local function setAutoGuard(enabled)
 
     if enabled then
         if hum then savedWalkSpeed = hum.WalkSpeed end
-        setStatus("GUARD ON")
     else
         guardPoint = nil
         lastGuardTarget = nil
@@ -893,7 +897,6 @@ local function setAutoGuard(enabled)
             hum.AutoRotate = true
             if root then hum:MoveTo(root.Position) end
         end
-        setStatus("READY")
     end
 end
 
@@ -924,9 +927,6 @@ local movementConnection = RunService.RenderStepped:Connect(function(dt)
     end
 
     if JUMP_ENABLED then
-        -- FIX HJ-2: Check UseJumpPower to set the correct property for this rig type.
-        -- R15 (UseJumpPower = false) uses JumpHeight; R6/legacy (UseJumpPower = true) uses JumpPower.
-        -- Setting both to the same value previously caused the R6 default-slider no-op (JumpPower 50 = default 50).
         local ok, useJP = pcall(function() return hum.UseJumpPower end)
         if ok and useJP then
             pcall(function() hum.JumpPower  = JUMP_VALUE end)
@@ -1009,12 +1009,6 @@ local function setAutoBody(enabled)
     local character = Player.Character
     local hum = character and character:FindFirstChildOfClass("Humanoid")
     if hum then hum.AutoRotate = not enabled end
-
-    if enabled then
-        setStatus("AUTO BODY ON")
-    else
-        setStatus("READY")
-    end
 end
 
 local function setSpeed(enabled)
@@ -1065,15 +1059,6 @@ local function setFly(enabled)
     end
 end
 
--- LS-3: Resilient goal detection — name-agnostic.
--- Original code matched obj.Name == "Part" exactly; any game update renaming the
--- goal model's root part breaks the scan entirely. New approach:
---   1. Broad name table covers common basketball-game goal part names.
---   2. ANY BasePart with a "Chaching" child is registered regardless of its name.
---   3. Chaching-ancestor walk: when a "Chaching" Instance exists deeper in the
---      hierarchy, we climb UP the tree to find the nearest BasePart and register
---      that — catches models where Chaching is grandchild or deeper.
--- DEBUG_GOALS = true prints every match and a full BasePart dump if nothing found.
 local GOAL_PART_NAMES = {
     ["Goal"]        = true,
     ["GoalPost"]    = true,
@@ -1103,13 +1088,8 @@ local function registerGoal(obj)
     if GoalSet[obj] then return end
     GoalSet[obj] = true
     table.insert(Goals, obj)
-    if DEBUG_GOALS then
-        print("[LS] Goal registered: " .. obj:GetFullName())
-    end
 end
 
--- Name-based check: covers known names AND any BasePart whose direct
--- child is named "Chaching" (name-agnostic Chaching-child detection).
 local function addGoalByName(obj)
     if not obj:IsA("BasePart") then return end
     if GOAL_PART_NAMES[obj.Name] then
@@ -1119,9 +1099,6 @@ local function addGoalByName(obj)
     end
 end
 
--- Chaching-ancestor walk: given the "Chaching" Instance itself, climb UP
--- the workspace tree until we hit a BasePart — that's the goal target.
--- Handles Chaching nested at any depth inside the goal model.
 local function addGoalFromChaching(chaching)
     local parent = chaching.Parent
     while parent and parent ~= Workspace and parent ~= game do
@@ -1133,27 +1110,13 @@ local function addGoalFromChaching(chaching)
     end
 end
 
--- Initial scan: name-based pass
 for _, obj in next, Workspace:GetDescendants() do
     addGoalByName(obj)
 end
 
--- Initial scan: Chaching-ancestor pass (catches renamed goal parts)
 for _, obj in next, Workspace:GetDescendants() do
     if obj.Name == "Chaching" then
         addGoalFromChaching(obj)
-    end
-end
-
-if DEBUG_GOALS then
-    print("[LS] Goal scan done. Found: " .. #Goals)
-    if #Goals == 0 then
-        warn("[LS] No goals detected. BasePart dump:")
-        for _, obj in next, Workspace:GetDescendants() do
-            if obj:IsA("BasePart") then
-                print("  " .. obj:GetFullName())
-            end
-        end
     end
 end
 
@@ -1242,18 +1205,12 @@ local function calculateArc(rootPosition, goalPosition, power)
     if direction.Magnitude < 0.001 then return nil end
     direction = direction.Unit
 
-    -- 24 iterations for robust convergence across all shot distances.
     for iteration = 1, 24 do
         local launchPosition = rootPosition + direction * LAUNCH_OFFSET
         local delta = goalPosition - launchPosition
         local roots = getFlightTimes(delta, power)
         if #roots == 0 then return nil end
 
-        -- roots[1] = shorter flight time (lower/flatter arc).
-        -- roots[#roots] = longer flight time (higher arc).
-        -- Both are valid zero-crossings of trajectoryError — the trajectory physically
-        -- reaches the goal at each root time. Never blend between them: any intermediate
-        -- time is NOT a root, trajectoryError ≠ 0 there, and no valid trajectory exists.
         local flightTime = ARC_STYLE == "high" and roots[#roots] or roots[1]
 
         local requiredVelocity = delta / flightTime + Vector3.new(0, 0.5 * gravity * flightTime, 0)
@@ -1266,10 +1223,6 @@ local function calculateArc(rootPosition, goalPosition, power)
         if converged then break end
     end
 
-    -- Reconciliation pass: the last solver iteration updated `direction`, which shifts
-    -- launchPosition, which changes delta and the roots for the final missDistance check.
-    -- One extra direction update from the final delta/flightTime closes that seam and
-    -- drives missDistance to near zero regardless of shot distance.
     do
         local lapRec = rootPosition + direction * LAUNCH_OFFSET
         local deltaRec = goalPosition - lapRec
@@ -1291,8 +1244,6 @@ local function calculateArc(rootPosition, goalPosition, power)
 
     if #roots == 0 then return nil end
 
-    -- Select the valid root that matches the requested arc style.
-    -- roots[1] = low/flat arc, roots[#roots] = high arc. Both are correct trajectories.
     local flightTime = ARC_STYLE == "high" and roots[#roots] or roots[1]
     local predictedPosition = launchPosition + launchVelocity * flightTime - Vector3.new(0, 0.5 * gravity * flightTime ^ 2, 0)
     local missDistance = (goalPosition - predictedPosition).Magnitude
@@ -1308,16 +1259,9 @@ local function calculateArc(rootPosition, goalPosition, power)
     }
 end
 
--- FIX 2: getGoalTarget resolves the actual hoop center.
--- The score sensor ("Chaching") is physically positioned at the inside of the hoop
--- — its world position IS the hoop center. Using it directly eliminates the guess
--- work of a fixed GOAL_OFFSET. Falls back to goal.Position + GOAL_OFFSET when no
--- Chaching BasePart is discoverable on this goal.
 local function getGoalTarget(goalPart)
-    -- Direct child search (addGoalByName path: Chaching is a direct child of goalPart)
     local chaching = goalPart:FindFirstChild("Chaching")
     if not chaching then
-        -- Recursive search (addGoalFromChaching path: Chaching is deeper in the hierarchy)
         chaching = goalPart:FindFirstChild("Chaching", true)
     end
     if chaching then
@@ -1327,8 +1271,6 @@ local function getGoalTarget(goalPart)
             return chaching.PrimaryPart.Position + Vector3.new(0, 0.5, 0)
         end
     end
-    -- Also search the parent model (addGoalFromChaching case: goalPart is an ancestor,
-    -- Chaching lives elsewhere under the same model root)
     local parent = goalPart.Parent
     if parent then
         local chachingInParent = parent:FindFirstChild("Chaching", true)
@@ -1336,7 +1278,6 @@ local function getGoalTarget(goalPart)
             return chachingInParent.Position + Vector3.new(0, 0.5, 0)
         end
     end
-    -- Fallback: use goal part position + standard offset
     return goalPart.Position + GOAL_OFFSET
 end
 
@@ -1359,8 +1300,9 @@ local function shootAtGoal()
         return
     end
 
-    local remote = ball:FindFirstChild("ShootRequest")
-    if not remote or not remote:IsA("RemoteEvent") then
+    -- Ensure Motion remote is cached
+    local remote = getMotionRemote()
+    if not remote then
         setStatus("REMOTE MISSING")
         return
     end
@@ -1371,34 +1313,27 @@ local function shootAtGoal()
         return
     end
 
+    -- Sync power to server if Max Power is enabled
+    if MAX_POWER_ENABLED then
+        syncMaxPowerToServer(ball)
+        power = 100
+    end
+
     local goal = getNearestGoal(root)
     if not goal then
         setStatus("NO GOAL")
         return
     end
 
-    -- FIX 2: Use getGoalTarget() for Chaching-based hoop-center resolution.
     local targetPosition = getGoalTarget(goal)
 
-    -- FIX 3: Account for player movement during network transit.
-    -- When the shot is processed server-side (~80 ms after firing), the player has moved.
-    -- We offset the solved launch position forward by velocity × latency so the arc
-    -- is computed for where the player will actually be, not where they were.
     local playerVelocity = root.AssemblyLinearVelocity
     local horizVel = Vector3.new(playerVelocity.X, 0, playerVelocity.Z)
     local predictedRootPos = root.Position + horizVel * LATENCY_LEAD
 
-
-    -- allowedMiss is a convergence guard: how far the solved trajectory may deviate from
-    -- the goal and still be considered a valid shot. Solver floating-point error grows
-    -- with shot distance, so we scale the threshold rather than using a fixed 0.3 stud
-    -- limit that rejects valid long-range solutions.
-    --   ≤ 20 studs → 0.30  |  30 studs → 0.37  |  40 studs → 0.50  |  50 studs → 0.62
     local shootDistance = (targetPosition - root.Position).Magnitude
     local allowedMiss = math.max(0.3, shootDistance * 0.0125)
 
-    -- Solve at the selected power first. If no arc reaches the goal (or the arc misses by more than
-    -- allowedMiss), retry at 5-power steps up to 100 instead of silently dropping the shot.
     local solution, usedPower, failure = nil, power, "NO VALID ARC"
     local candidate = power
     while true do
@@ -1417,45 +1352,32 @@ local function shootAtGoal()
         return
     end
 
-    -- Assumption, not verified: the server reads BallPower for its own checks, so keep it in step
-    -- with the power actually used. The handler's own u18 upvalue is not changed here.
-    if usedPower ~= power and ballPowerRemote then
-        pcall(function() ballPowerRemote:FireServer(usedPower) end)
-    end
-
-    -- FIX MP-2: Fire BallPower remote immediately before the shot remote, not just at ball acquisition.
-    -- This closes the window where the server resets power between ball pickup and shot.
-    if MAX_POWER_ENABLED and ball then
-        syncMaxPowerToServer(ball)
+    -- Sync fallback power to server if solver stepped up
+    if usedPower ~= power then
+        Player:SetAttribute("ShotPower", usedPower)
+        if ballPowerRemote then
+            pcall(function() ballPowerRemote:FireServer(usedPower) end)
+        end
     end
 
     cooldown = true
 
-    -- The game's shooting() -> fireShot() sends six arguments:
-    --   FireServer(origin, velocity, camera.CFrame, foreignCaller(), direction, token)
-    -- foreignCaller() returns nil when every stack frame belongs to the game's own script,
-    -- so a legitimate shot sends nil there. Direction is the unit vector the velocity was built from.
-    -- token is "<SK attribute>:<server time ms>", built by nextShotToken() inside fireShotRemote().
+    -- Build the shot direction and lookVector for the remote call.
+    -- direction = unit vector of the velocity component excluding the base upward bias.
+    -- lookVector = camera LookVector (or HRP LookVector as fallback), same as the game uses.
     local camera = Workspace.CurrentCamera
-    local cameraCFrame = camera and camera.CFrame
-    local shotDirection = (solution.Velocity - Vector3.new(0, BASE_UPWARD_VELOCITY, 0)).Unit
+    local lookVector = camera and camera.CFrame.LookVector
+        or root.CFrame.LookVector
 
-    local success, err = fireShotRemote(remote, solution.Position, solution.Velocity, cameraCFrame, shotDirection)
-
-    -- Mirror fireShot(): if the ball is still in the character 0.45s later and its Parent never
-    -- changed, the server did not take the first shot, so send it once more.
-    if success then
-        local parentChanged = false
-        local parentConn = ball:GetPropertyChangedSignal("Parent"):Connect(function()
-            parentChanged = true
-        end)
-        task.delay(0.45, function()
-            parentConn:Disconnect()
-            if parentChanged or not running then return end
-            if ball.Parent ~= Player.Character then return end
-            fireShotRemote(remote, solution.Position, solution.Velocity, cameraCFrame, shotDirection)
-        end)
+    -- direction: the pure aimed unit vector, matching what the game passes as a4 to send()
+    local shotDirection = (solution.Velocity - Vector3.new(0, BASE_UPWARD_VELOCITY, 0))
+    if shotDirection.Magnitude > 0.001 then
+        shotDirection = shotDirection.Unit
+    else
+        shotDirection = (targetPosition - root.Position).Unit
     end
+
+    local success = fireShotRemote(ball, usedPower, shotDirection, lookVector)
 
     if success then
         setStatus("SHOT SENT")
@@ -1586,7 +1508,6 @@ local cfg = readConfigByName(CFG_AUTOLOAD) or (function()
     return t
 end)()
 
--- Initialize all settings from loaded config
 MAX_POWER_ENABLED      = cfg.MaxPower
 JUMP_SHOT_ENABLED      = cfg.JumpShot
 JUMP_SHOT_DELAY        = cfg.JumpShotDelay
@@ -1596,8 +1517,6 @@ FLY_SPEED              = cfg.FlySpeed
 CLICK_TO_SHOOT_ENABLED = cfg.ClickToShoot
 ARC_STYLE              = cfg.ArcStyle or "high"
 
--- Mobile shoot button: floating tap target that fires shootAtGoal() via SendTouchEvent
--- Visible only when UIS.TouchEnabled is true (mobile device)
 local mobileShootGui = nil
 local mobileShootButtonFrame = nil
 
@@ -1614,7 +1533,7 @@ local function buildMobileShootButton()
     local btn = Instance.new("TextButton")
     btn.Name = "ShootBtn"
     btn.Size = UDim2.new(0, 80, 0, 80)
-    btn.Position = UDim2.new(1, -100, 1, -120)   -- bottom-right, above jump button
+    btn.Position = UDim2.new(1, -100, 1, -120)
     btn.AnchorPoint = Vector2.new(0, 0)
     btn.BackgroundColor3 = Color3.fromRGB(220, 60, 60)
     btn.BackgroundTransparency = 0.15
@@ -1631,10 +1550,7 @@ local function buildMobileShootButton()
 
     mobileShootButtonFrame = btn
 
-    -- Fire shootAtGoal() via SendTouchEvent passthrough on tap
-    -- Using Activated (fires on tap-release) so it doesn't interfere with hold gestures
     btn.Activated:Connect(function()
-        -- Tap the button's center via SendTouchEvent so the input chain is consistent
         local abs = btn.AbsolutePosition
         local sz  = btn.AbsoluteSize
         local cx  = abs.X + sz.X / 2
@@ -1655,30 +1571,17 @@ end
 
 task.defer(buildMobileShootButton)
 
--- FIX 1: Click to Shoot input connection ("click anywhere").
--- gameProcessed and the game's own GUI are deliberately not checked: a click over a transparent
--- overlay or a ToolUI button still shoots. Only the menu-open and off-screen guards remain, plus
--- isOverOwnUi() so clicking this script's own windows while holding the ball never shoots.
--- The game's own click shot is taken out of the path by applyGameClickShot() near the top of the
--- file; this handler sends the aimed one.
--- GUI names: AuralToggleGui is created in this file; BlossomGui / Blossom are the names
--- updateToggleVisual() already looks for. Those two are not verified against the Blossom library.
 local OWN_GUI_NAMES = { "AuralToggleGui", "BlossomGui", "Blossom" }
 
 local OWN_GUI_SET = {}
 for _, name in ipairs(OWN_GUI_NAMES) do OWN_GUI_SET[name] = true end
 
--- True if the point (x, y), in input.Position space, is over a visible, non-backdrop object of one of
--- this script's ScreenGuis. First choice is GetGuiObjectsAtPosition, the same hit-test the game's
--- blockedByGui() uses. gethui() may return a plain Folder, where that call errors, so those containers
--- fall back to a rectangle test on each visible GuiObject.
 local function isOverOwnUi(x, y)
     local camera = Workspace.CurrentCamera
     local viewport = camera and camera.ViewportSize or Vector2.new(math.huge, math.huge)
 
     local function isWindow(obj)
         local s = obj.AbsoluteSize
-        -- A near-fullscreen object is a backdrop, not a window; it must not eat every click.
         return not (s.X >= viewport.X * 0.9 and s.Y >= viewport.Y * 0.9)
     end
 
@@ -1706,8 +1609,6 @@ local function isOverOwnUi(x, y)
             for _, name in ipairs(OWN_GUI_NAMES) do
                 local gui = container:FindFirstChild(name)
                 if gui and gui:IsA("ScreenGui") and gui.Enabled then
-                    -- AbsolutePosition is relative to the screen for IgnoreGuiInset guis and to the
-                    -- area under the topbar otherwise; input.Position is in the latter space.
                     local px = x
                     local py = gui.IgnoreGuiInset and (y + inset.Y) or y
                     for _, obj in ipairs(gui:GetDescendants()) do
@@ -1738,7 +1639,6 @@ local clickToShootConn = UIS.InputBegan:Connect(function(input, gameProcessed)
         if isOverOwnUi(input.Position.X, input.Position.Y) then return end
     end
 
-    -- Debounce (shootAtGoal's cooldown handles the main rate limit)
     local now = os.clock()
     if now - lastClickShot < 0.1 then return end
     lastClickShot = now
@@ -1750,7 +1650,6 @@ table.insert(connections, clickToShootConn)
 
 local Window = Blossom.new({ Title = "Aural Hub", Script = "auralphenom.lua", Build = "basketball" })
 
--- Toggle button: draggable floating button to open/close the Blossom window
 local ToggleScreenGui = Instance.new("ScreenGui")
 ToggleScreenGui.Name = "AuralToggleGui"
 ToggleScreenGui.ResetOnSpawn = false
@@ -1867,7 +1766,6 @@ ShootSection:Toggle({ Name = "Click to Shoot", Default = cfg.ClickToShoot, Callb
     applyGameClickShot()
 end })
 
--- CHANGE 6: ShootSection2 — added Arc Style dropdown before Jump Shot Delay slider
 ShootSection2:Dropdown({
     Name     = "Arc Style",
     Options  = { "High Arc", "Low Arc" },
@@ -1889,8 +1787,6 @@ local JumpSection    = MoveTab:Section({ Name = "Jump",         Icon = "arrow-up
 local NoclipSection  = MoveTab:Section({ Name = "Noclip / Fly", Icon = "wind",      Side = 1 })
 local TravelSection  = MoveTab:Section({ Name = "Anti-Travel",  Icon = "globe",     Side = 2 })
 
--- FIX 5: Keybind parameter removed — all toggles start unassigned.
--- User assigns keys via the UI; blank keybinds never fire accidentally.
 BodySection:Toggle({ Name = "Auto Body", Default = cfg.AutoBody, Callback = function(state)
     setAutoBody(state)
     cfg.AutoBody = state
@@ -1898,15 +1794,12 @@ end })
 local handSwitchBtn = BodySection:Button({ Name = "Manual Hand Switch", Callback = function()
     pressH()
 end })
--- Store a ref to the button's GuiObject so mobile pressH() can tap it
 task.defer(function()
-    -- Blossom buttons expose their frame via .Frame or the returned object itself
     if handSwitchBtn then
         local frame = handSwitchBtn.Frame or handSwitchBtn
         if typeof(frame) == "Instance" and frame:IsA("GuiObject") then
             handSwitchButtonRef = frame
         else
-            -- Walk PlayerGui to find the button by name as fallback
             task.delay(1, function()
                 for _, gui in next, PlayerGui:GetDescendants() do
                     if gui:IsA("TextButton") and gui.Text == "Manual Hand Switch" then
@@ -1959,7 +1852,6 @@ TravelSection:Toggle({ Name = "Enabled", Default = cfg.AntiTravel, Callback = fu
     ANTI_TRAVEL_ENABLED = state
     cfg.AntiTravel = state
     setupAntiTravel()
-    setStatus(state and "ANTI-TRAVEL ENABLED" or "ANTI-TRAVEL DISABLED")
 end })
 
 local CfgSection = SettingsTab:Section({ Name = "Config",      Icon = "save", Side = 1 })
@@ -2044,21 +1936,19 @@ CfgSection:Button({ Name = "Save to Slot", Callback = function()
     end
     if #merged == 0 then merged = {"default"} end
     cfgDropdown:SetOptions(merged)
-    setStatus("SAVED: " .. name)
 end })
 
 CfgSection:Button({ Name = "Load Slot", Callback = function()
     local name = selectedCfgName
-    if not name then setStatus("SELECT A SLOT") return end
+    if not name then return end
     local loaded = readConfigByName(name)
-    if not loaded then setStatus("SLOT EMPTY: " .. name) return end
+    if not loaded then return end
     applyConfig(loaded)
-    setStatus("LOADED: " .. name)
 end })
 
 CfgSection:Button({ Name = "Delete Slot", Callback = function()
     local name = selectedCfgName
-    if not name or name == "default" then setStatus("CANT DELETE DEFAULT") return end
+    if not name or name == "default" then return end
     deleteConfigByName(name)
     selectedCfgName = "default"
     local seen   = {}
@@ -2075,7 +1965,6 @@ CfgSection:Button({ Name = "Delete Slot", Callback = function()
     end
     if #merged == 0 then merged = {"default"} end
     cfgDropdown:SetOptions(merged)
-    setStatus("DELETED: " .. name)
 end })
 
 task.defer(function()
