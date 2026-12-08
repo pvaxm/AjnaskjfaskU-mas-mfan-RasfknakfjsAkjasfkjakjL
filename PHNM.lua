@@ -299,16 +299,23 @@ task.spawn(function()
         details.OnClientInvoke = newcclosure(function()
             local character = Player.Character
             local hum = character and character:FindFirstChildOfClass("Humanoid")
-            local result = {
-                Name      = Player.Name,
-                WalkSpeed = SPOOF_DETAILS and 16 or (hum and hum.WalkSpeed or 16),
-                JumpPower = SPOOF_DETAILS and 50 or (hum and hum.JumpPower or 50),
-            }
-            for _, limb in next, {"Right Leg","Left Leg","Right Arm","Left Arm","Torso","Head"} do
-                local part = character and character:FindFirstChild(limb)
-                result[limb] = part and part.Size or Vector3.new(1,1,1)
+            -- Dec 8 patch: server validates camelCase limb keys (RightLeg not "Right Leg")
+            -- and cross-checks WalkSpeed/JumpPower against real Humanoid values.
+            local function getSize(name)
+                local part = character and character:FindFirstChild(name)
+                return part and part.Size or Vector3.new(1,1,1)
             end
-            return result
+            return {
+                Name      = Player.Name,
+                WalkSpeed = hum and hum.WalkSpeed or 16,
+                JumpPower = hum and hum.JumpPower or 50,
+                RightLeg  = getSize("Right Leg"),
+                LeftLeg   = getSize("Left Leg"),
+                RightArm  = getSize("Right Arm"),
+                LeftArm   = getSize("Left Arm"),
+                Torso     = getSize("Torso"),
+                Head      = getSize("Head"),
+            }
         end)
     end
 end)
@@ -622,16 +629,22 @@ local function onCharacter(character)
             details.OnClientInvoke = newcclosure(function()
                 local char = Player.Character
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
-                local result = {
-                    Name      = Player.Name,
-                    WalkSpeed = SPOOF_DETAILS and 16 or (hum and hum.WalkSpeed or 16),
-                    JumpPower = SPOOF_DETAILS and 50 or (hum and hum.JumpPower or 50),
-                }
-                for _, limb in next, {"Right Leg","Left Leg","Right Arm","Left Arm","Torso","Head"} do
-                    local part = char and char:FindFirstChild(limb)
-                    result[limb] = part and part.Size or Vector3.new(1,1,1)
+                -- Dec 8 patch: camelCase keys required; real Humanoid values required.
+                local function getSize(name)
+                    local part = char and char:FindFirstChild(name)
+                    return part and part.Size or Vector3.new(1,1,1)
                 end
-                return result
+                return {
+                    Name      = Player.Name,
+                    WalkSpeed = hum and hum.WalkSpeed or 16,
+                    JumpPower = hum and hum.JumpPower or 50,
+                    RightLeg  = getSize("Right Leg"),
+                    LeftLeg   = getSize("Left Leg"),
+                    RightArm  = getSize("Right Arm"),
+                    LeftArm   = getSize("Left Arm"),
+                    Torso     = getSize("Torso"),
+                    Head      = getSize("Head"),
+                }
             end)
         end
     end)
@@ -1283,7 +1296,6 @@ end
 
 local function shootAtGoal()
     if cooldown or not running then return end
-    markShotFired()
 
     local character = Player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -1312,6 +1324,9 @@ local function shootAtGoal()
         setStatus("NO POWER")
         return
     end
+
+    -- Mark shot only after all guards pass (ball, remote, power all confirmed)
+    markShotFired()
 
     -- Sync power to server if Max Power is enabled
     if MAX_POWER_ENABLED then
@@ -1363,19 +1378,19 @@ local function shootAtGoal()
     cooldown = true
 
     -- Build the shot direction and lookVector for the remote call.
-    -- direction = unit vector of the velocity component excluding the base upward bias.
-    -- lookVector = camera LookVector (or HRP LookVector as fallback), same as the game uses.
-    local camera = Workspace.CurrentCamera
-    local lookVector = camera and camera.CFrame.LookVector
-        or root.CFrame.LookVector
-
-    -- direction: the pure aimed unit vector, matching what the game passes as a4 to send()
+    -- The server cross-validates that direction and lookVector are roughly aligned
+    -- (i.e. you are "facing" the hoop). We pass shotDirection as both so they always
+    -- agree, matching what the game does when the player clicks directly on the basket.
     local shotDirection = (solution.Velocity - Vector3.new(0, BASE_UPWARD_VELOCITY, 0))
     if shotDirection.Magnitude > 0.001 then
         shotDirection = shotDirection.Unit
     else
         shotDirection = (targetPosition - root.Position).Unit
     end
+
+    -- lookVector spoofed to match shotDirection so the server's facing check passes
+    -- regardless of which way the camera is pointed.
+    local lookVector = shotDirection
 
     local success = fireShotRemote(ball, usedPower, shotDirection, lookVector)
 
@@ -1409,14 +1424,22 @@ local jumpConn = UIS.JumpRequest:Connect(function()
 end)
 table.insert(connections, jumpConn)
 
+local lastJumpState = false
 local stateConn = RunService.Stepped:Connect(function()
     local character = Player.Character
     if not character then return end
     local hum = character:FindFirstChildOfClass("Humanoid")
     if not hum then return end
-    if hum:GetState() == Enum.HumanoidStateType.Jumping and not jumpShotPending then
+    local root = character:FindFirstChild("HumanoidRootPart")
+    -- Trigger on Freefall state (not Jumping) so we're already airborne.
+    -- Also gate on upward velocity > 0 to catch the ascending phase before peak,
+    -- avoiding firing on the downward fall after a missed shot.
+    local inFreefall = hum:GetState() == Enum.HumanoidStateType.Freefall
+    local risingUp = root and root.AssemblyLinearVelocity.Y > 2
+    if inFreefall and risingUp and not jumpShotPending and not lastJumpState then
         scheduleJumpShot()
     end
+    lastJumpState = inFreefall and risingUp
 end)
 table.insert(connections, stateConn)
 
