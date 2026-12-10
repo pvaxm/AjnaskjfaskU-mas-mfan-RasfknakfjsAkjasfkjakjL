@@ -1,3 +1,57 @@
+--[[
+	WARNING: Heads up! This script has not been verified by ScriptBlox. Use at your own risk!
+]]
+local ScriptContext = game:GetService("ScriptContext")
+local LogService = game:GetService("LogService")
+
+local TableMessages = {}
+
+local function InsertTableMessage(msg: string)
+	table.insert(TableMessages, msg)
+end
+
+local function DisableSignalConnections(signal: RBXScriptSignal, label: string)
+	if typeof(getconnections) ~= "function" then
+		InsertTableMessage("getconnections is not available while disabling " .. tostring(label))
+		return
+	end
+
+	if typeof(signal) ~= "RBXScriptSignal" then
+		InsertTableMessage("signal arg passed to DisableSignalConnections wasn't an RBXScriptSignal")
+		return
+	end
+
+	local ok, err = pcall(function()
+		for _, conn in ipairs(getconnections(signal)) do
+			conn:Disable()
+            InsertTableMessage("disabling conn")
+		end
+	end)
+
+	if not ok then
+		InsertTableMessage("Disabling " .. tostring(label) .. " connections had a problem: " .. tostring(err))
+	end
+end
+
+DisableSignalConnections(ScriptContext.Error, "ScriptContext")
+DisableSignalConnections(LogService.MessageOut, "LogService")
+
+task.spawn(function()
+    task.wait(1)
+    LogService:ClearOutput() -- so they cant use GetLogHistory
+end)
+
+getgenv().DisableLogDetectionLogs = TableMessages
+
+--[[
+    local tbl = getgenv().DisableLogDetectionLogs
+if type(tbl) == "table" then
+	for _, msg in ipairs(tbl) do
+		print(msg) -- can also make it setclipboard all your messages into your clipboard (with newlines)
+	end
+end
+--]]
+
 local Blossom = loadstring(game:HttpGet("https://raw.githubusercontent.com/mmr1337/Blossom/refs/heads/main/Blossom.luau"))()
 
 local Players = game:GetService("Players")
@@ -36,29 +90,33 @@ end
 
 -- Replicates the game's sign() function from ShotClient exactly.
 -- djb2 (seed 5381) XORed with sdbm (seed 52711), formatted as 8 hex chars.
-local function _sign(sk, timestamp, direction)
-    local v2 = direction or Vector3.new(0, 0, 0)
-    local v3 = tostring(sk) .. tostring(timestamp) .. string.format("%.2f,%.2f,%.2f", v2.X, v2.Y, v2.Z)
+local function sign(a1, a2, a3) -- Line: 115
+    local v1
+    local v2 = a3 or Vector3.new(0, 0, 0)
+    local v3 = a1 .. a2 .. string.format("%.2f,%.2f,%.2f", v2.X, v2.Y, v2.Z)
     local v4 = 5381
     local v5 = 52711
     local v6 = #v3
+
     for i = 1, v6 do
-        local c = string.byte(v3, i)
-        v4 = bit32.bxor(bit32.lshift(v4, 5) + v4, c)
-        v5 = (v5 * 33 + c) % 4294967296
+        v1 = string.byte(v3, i)
+        v4 = bit32.bxor(bit32.lshift(v4, 5) + v4, v1)
+        v5 = (v5 * 33 + v1) % 4294967296
     end
-    return string.format("%08x", bit32.bxor(v4, v5))
+
+    return string.format("%08x", (bit32.bxor(v4, v5)))
 end
 
--- Mirrors the game's nextToken(direction) exactly:
---   SK .. ":" .. timestampMs .. ":" .. sign(SK, timestampMs, direction)
--- direction is the unit vector passed into send() — same as the game does.
--- Returns nil when SK attribute is unset (game sends nil too).
-local function nextShotToken(direction)
-    local key = Player:GetAttribute("SK")
-    if not key then return nil end
-    local ts = math.floor(Workspace:GetServerTimeNow() * 1000)
-    return key .. ":" .. ts .. ":" .. _sign(key, ts, direction)
+local function nextToken(a1) -- Line: 127; upvalues: LocalPlayer (val), sign (val)
+    local Attribute = LocalPlayer:GetAttribute("SK")
+
+    if not Attribute then
+        return nil
+    end
+
+    local v1 = math.floor((workspace:GetServerTimeNow()) * 1000)
+
+    return Attribute .. ":" .. v1 .. ":" .. sign(Attribute, v1, a1)
 end
 
 -- Cached Motion remote — obtained once via ClientUtil.Get("Motion").
@@ -425,6 +483,22 @@ local function getPower()
     end
 
     return 75  -- game default
+end
+
+local velocify = function(target, dist)
+    local char = Player.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return target end
+
+    local velocity = hrp.AssemblyLinearVelocity
+    local travelTime = dist / 50
+    local prediction = travelTime * 0.06
+
+    return target + Vector3.new(
+        velocity.X * prediction,
+        0,
+        velocity.Z * prediction
+    )
 end
 
 local antiTravelConn
@@ -1294,6 +1368,97 @@ local function getGoalTarget(goalPart)
     return goalPart.Position + GOAL_OFFSET
 end
 
+-- === Range Indicator (toggle, 90-stud cap) ===
+local RANGE_ENABLED = false
+local RANGE_MAX = 90
+local RANGE_COLOR_IN  = Color3.fromRGB(0, 255, 100)
+local RANGE_COLOR_OUT = Color3.fromRGB(255, 60, 60)
+local rangeHighlight = nil
+local rangeConn = nil
+local lastRangeUpdate = 0
+
+-- Create the Highlight once, parented to nil (invisible, unreplicated).
+local function ensureRangeHighlight()
+    if rangeHighlight and rangeHighlight.Parent then
+        return rangeHighlight
+    end
+    local hl = Instance.new("Highlight")
+    hl.Name = "RangeIndicator"
+    hl.FillTransparency = 0.65
+    hl.OutlineTransparency = 0
+    hl.OutlineColor = RANGE_COLOR_OUT
+    hl.FillColor = RANGE_COLOR_OUT
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Adornee = nil
+    hl.Parent = nil          -- hidden until toggle is on
+    rangeHighlight = hl
+    return hl
+end
+
+local function clearRangeHighlight()
+    if rangeHighlight then
+        pcall(function() rangeHighlight.Parent = nil end)  -- detach, don't destroy
+        rangeHighlight.Adornee = nil
+    end
+end
+
+local function updateRange()
+    if not RANGE_ENABLED then
+        clearRangeHighlight()
+        return
+    end
+
+    local character = Player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not character or not root then
+        clearRangeHighlight()
+        return
+    end
+
+    local goal, dist = getNearestGoal(root)
+    local inRange = goal ~= nil and dist <= RANGE_MAX and getHeldBall() ~= nil
+
+    if not inRange then
+        clearRangeHighlight()   -- detach: Parent = nil, Adornee = nil
+        return
+    end
+
+    local hl = ensureRangeHighlight()
+    if not hl then return end
+
+    if hl.Parent ~= character then
+        hl.Adornee = character
+        hl.Parent = character
+    end
+    hl.FillColor = RANGE_COLOR_IN
+    hl.OutlineColor = RANGE_COLOR_IN
+end
+
+local function setRangeIndicator(enabled)
+    RANGE_ENABLED = enabled
+    if not enabled then
+        clearRangeHighlight()
+        if rangeConn then
+            rangeConn:Disconnect()
+            rangeConn = nil
+        end
+        return
+    end
+
+    if not rangeConn then
+        rangeConn = RunService.RenderStepped:Connect(function()
+            if not running then return end
+            local now = os.clock()
+            if now - lastRangeUpdate < 0.066 then return end
+            lastRangeUpdate = now
+            updateRange()
+        end)
+        table.insert(connections, rangeConn)
+    end
+
+    updateRange()   -- attaches immediately
+end
+
 local function shootAtGoal()
     if cooldown or not running then return end
 
@@ -1347,6 +1512,7 @@ local function shootAtGoal()
     local predictedRootPos = root.Position + horizVel * LATENCY_LEAD
 
     local shootDistance = (targetPosition - root.Position).Magnitude
+    targetPosition = velocify(targetPosition, shootDistance, power)
     local allowedMiss = math.max(0.3, shootDistance * 0.0125)
 
     local solution, usedPower, failure = nil, power, "NO VALID ARC"
@@ -1551,7 +1717,7 @@ local function buildMobileShootButton()
     mobileShootGui.ResetOnSpawn = false
     mobileShootGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     mobileShootGui.IgnoreGuiInset = true
-    mobileShootGui.Parent = PlayerGui
+    mobileShootGui.Parent = gethui()
 
     local btn = Instance.new("TextButton")
     btn.Name = "ShootBtn"
@@ -1679,7 +1845,7 @@ ToggleScreenGui.Name = "AuralToggleGui"
 ToggleScreenGui.ResetOnSpawn = false
 ToggleScreenGui.DisplayOrder = 101
 ToggleScreenGui.IgnoreGuiInset = true
-ToggleScreenGui.Parent = (typeof(gethui) == "function" and gethui()) or PlayerGui
+ToggleScreenGui.Parent = (typeof(gethui) == "function" and gethui())
 
 local ToggleButton = Instance.new("ImageButton")
 ToggleButton.Name = "ToggleButton"
@@ -1810,6 +1976,7 @@ local SpeedSection   = MoveTab:Section({ Name = "Speed",        Icon = "zap",   
 local JumpSection    = MoveTab:Section({ Name = "Jump",         Icon = "arrow-up",  Side = 2 })
 local NoclipSection  = MoveTab:Section({ Name = "Noclip / Fly", Icon = "wind",      Side = 1 })
 local TravelSection  = MoveTab:Section({ Name = "Anti-Travel",  Icon = "globe",     Side = 2 })
+local RangeSection   = MoveTab:Section({ Name = "Range",        Icon = "crosshair", Side = 2 })
 
 BodySection:Toggle({ Name = "Auto Body", Default = cfg.AutoBody, Callback = function(state)
     setAutoBody(state)
@@ -1841,13 +2008,17 @@ GuardSection:Toggle({ Name = "Auto Guard", Default = cfg.AutoGuard, Callback = f
     cfg.AutoGuard = state
 end })
 
-SpeedSection:Toggle({ Name = "Speed Hack", Default = cfg.SpeedHack, Callback = function(state)
+SpeedSection:Toggle({ Name = "Walkspeed", Default = cfg.SpeedHack, Callback = function(state)
     setSpeed(state)
     cfg.SpeedHack = state
 end })
-SpeedSection:Slider({ Name = "Speed Value", Min = 16, Max = 100, Default = cfg.SpeedValue, Decimals = 0, Suffix = " stds/s", Callback = function(value)
+SpeedSection:Slider({ Name = "Speed Value", Min = 16, Max = 23, Default = cfg.SpeedValue, Decimals = 0, Suffix = " stds/s", Callback = function(value)
     SPEED_VALUE = value
     cfg.SpeedValue = value
+end })
+
+RangeSection:Toggle({ Name = "Range Indicator", Default = false, Callback = function(state)
+    setRangeIndicator(state)
 end })
 
 JumpSection:Toggle({ Name = "High Jump", Default = cfg.HighJump, Callback = function(state)
