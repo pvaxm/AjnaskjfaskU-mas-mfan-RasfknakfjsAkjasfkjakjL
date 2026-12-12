@@ -41,13 +41,14 @@ task.spawn(function()
     LogService:ClearOutput() -- so they cant use GetLogHistory
 end)
 
-getgenv().DisableLogDetectionLogs = TableMessages
+-- Debug log table kept local; retrieve via _G._dllRef if needed from another script
+_G._dllRef = TableMessages
 
 --[[
-    local tbl = getgenv().DisableLogDetectionLogs
+    local tbl = _G._dllRef
 if type(tbl) == "table" then
 	for _, msg in ipairs(tbl) do
-		print(msg) -- can also make it setclipboard all your messages into your clipboard (with newlines)
+		print(msg)
 	end
 end
 --]]
@@ -66,8 +67,8 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local Player = Players.LocalPlayer
 local PlayerGui = Player:WaitForChild("PlayerGui")
 
-if _G.__moscowCleanup then
-    pcall(_G.__moscowCleanup)
+if _G.__msc then
+    pcall(_G.__msc)
 end
 
 local running = true
@@ -235,7 +236,7 @@ local function applyGameClickShot()
                 local stillOn
                 pcall(function() stillOn = conn.Enabled end)
                 if okDisable and stillOn ~= true then
-                    local wrapper = UIS.InputBegan:Connect(function(input, processed)
+                    local wrapper = UIS.InputBegan:Connect(newcclosure(function(input, processed)
                         if CLICK_TO_SHOOT_ENABLED and running and isShotInput(input) then
                             local character = Player.Character
                             if character and character:FindFirstChild("Ball") then
@@ -243,7 +244,7 @@ local function applyGameClickShot()
                             end
                         end
                         fn(input, processed)
-                    end)
+                    end))
                     gameClickWrappers[fn] = { conn = conn, wrapper = wrapper }
                 else
                     pcall(function() conn:Enable() end)
@@ -297,20 +298,7 @@ local JUMP_SHOT_DELAY = 0.32
 local jumpShotPending = false
 local jumpShotToken = 0
 
-local SPEED_ENABLED = false
-local SPEED_VALUE = 30
-
-local JUMP_ENABLED = false
-local JUMP_VALUE = 50
-local savedJumpHeight = nil
-local savedJumpPower = nil
-
-local NOCLIP_ENABLED = false
-
 local DEBUG_GOALS = false
-
-local FLY_ENABLED = false
-local FLY_SPEED = 40
 
 local MAX_POWER_ENABLED = false
 -- Cached remotes obtained via ClientUtil — no getgc() scan required.
@@ -924,14 +912,12 @@ local function trySwitchHand(defender)
 end
 
 local guardPoint = nil
-local savedWalkSpeed = nil
 local lastGuardMoveAt = 0
 local lastGuardTarget = nil
 local getNearestGoal
 
 local function updateGuard(dt, root, hum)
     if getHeldBall() then
-        hum.WalkSpeed = savedWalkSpeed or 16
         hum.AutoRotate = true
         guardPoint = nil
         lastGuardTarget = nil
@@ -945,7 +931,6 @@ local function updateGuard(dt, root, hum)
     if not holderRoot or not ball then
         guardPoint = nil
         lastGuardTarget = nil
-        hum.WalkSpeed = savedWalkSpeed or 16
         hum.AutoRotate = true
         return false
     end
@@ -954,7 +939,8 @@ local function updateGuard(dt, root, hum)
     local distance = (root.Position - target).Magnitude
 
     guardPoint = target
-    hum.WalkSpeed = GUARD_WALK_SPEED
+    -- WalkSpeed stays at 16 (no replication leak).
+    -- MoveTo handles pathing at default speed; CFrame nudge adds the extra.
     hum.AutoRotate = true
 
     if not lastGuardTarget
@@ -963,6 +949,16 @@ local function updateGuard(dt, root, hum)
         lastGuardTarget = target
         lastGuardMoveAt = os.clock()
         hum:MoveTo(target)
+    end
+
+    -- CFrame-based guard speed boost (extra beyond default WalkSpeed 16)
+    if distance > 3 then
+        local guardDir = (target - root.Position)
+        guardDir = Vector3.new(guardDir.X, 0, guardDir.Z)
+        if guardDir.Magnitude > 0.1 then
+            local extraGuardSpeed = math.max(0, GUARD_WALK_SPEED - 16)
+            root.CFrame = root.CFrame + guardDir.Unit * extraGuardSpeed * (1/60)
+        end
     end
 
     local yGap = holderRoot.Position.Y - root.Position.Y
@@ -982,29 +978,17 @@ local function setAutoGuard(enabled)
     local root = character and character:FindFirstChild("HumanoidRootPart")
 
     if enabled then
-        if hum then savedWalkSpeed = hum.WalkSpeed end
+        -- WalkSpeed is never changed; nothing to save.
     else
         guardPoint = nil
         lastGuardTarget = nil
         if hum then
-            hum.WalkSpeed = savedWalkSpeed or 16
             hum.AutoRotate = true
             if root then hum:MoveTo(root.Position) end
         end
     end
 end
 
-local noclipConn = RunService.Stepped:Connect(function()
-    if not running or not NOCLIP_ENABLED then return end
-    local character = Player.Character
-    if not character then return end
-    for _, part in next, character:GetDescendants() do
-        if part:IsA("BasePart") then
-            part.CanCollide = false
-        end
-    end
-end)
-table.insert(connections, noclipConn)
 
 local movementConnection = RunService.RenderStepped:Connect(function(dt)
     if not running then return end
@@ -1015,44 +999,6 @@ local movementConnection = RunService.RenderStepped:Connect(function(dt)
     local root = character:FindFirstChild("HumanoidRootPart")
     local hum = character:FindFirstChildOfClass("Humanoid")
     if not root or not hum or hum.Health <= 0 then return end
-
-    if SPEED_ENABLED then
-        hum.WalkSpeed = SPEED_VALUE
-    end
-
-    if JUMP_ENABLED then
-        local ok, useJP = pcall(function() return hum.UseJumpPower end)
-        if ok and useJP then
-            pcall(function() hum.JumpPower  = JUMP_VALUE end)
-        else
-            pcall(function() hum.JumpHeight = JUMP_VALUE end)
-        end
-    end
-
-    if FLY_ENABLED then
-        local camera = Workspace.CurrentCamera
-        if camera then
-            local camCF = camera.CFrame
-            local camForward = camCF.LookVector
-            local camRight   = camCF.RightVector
-
-            local fwd   = UIS:IsKeyDown(Enum.KeyCode.W) and 1 or (UIS:IsKeyDown(Enum.KeyCode.S) and -1 or 0)
-            local right = UIS:IsKeyDown(Enum.KeyCode.D) and 1 or (UIS:IsKeyDown(Enum.KeyCode.A) and -1 or 0)
-            local up    = UIS:IsKeyDown(Enum.KeyCode.Space) and 1
-                       or (UIS:IsKeyDown(Enum.KeyCode.LeftControl) and -1 or 0)
-
-            local flyStep = math.min(FLY_SPEED, 100) * dt
-            local delta = (camForward * fwd + camRight * right) * flyStep
-                        + Vector3.new(0, up * flyStep * 0.6, 0)
-
-            if delta.Magnitude > 0.001 then
-                root.CFrame = root.CFrame + delta
-            end
-
-            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-        end
-        return
-    end
 
     local guarding = false
     if AUTO_GUARD_ENABLED then
@@ -1105,53 +1051,6 @@ local function setAutoBody(enabled)
     if hum then hum.AutoRotate = not enabled end
 end
 
-local function setSpeed(enabled)
-    SPEED_ENABLED = enabled
-    local character = Player.Character
-    local hum = character and character:FindFirstChildOfClass("Humanoid")
-    if not enabled and hum then
-        hum.WalkSpeed = savedWalkSpeed or 16
-    end
-end
-
-local function setJump(enabled)
-    JUMP_ENABLED = enabled
-    local character = Player.Character
-    local hum = character and character:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-    if enabled then
-        pcall(function() savedJumpHeight = hum.JumpHeight end)
-        pcall(function() savedJumpPower  = hum.JumpPower  end)
-    else
-        if savedJumpHeight then pcall(function() hum.JumpHeight = savedJumpHeight end) end
-        if savedJumpPower  then pcall(function() hum.JumpPower  = savedJumpPower  end) end
-    end
-end
-
-local function setNoclip(enabled)
-    NOCLIP_ENABLED = enabled
-    if not enabled then
-        local character = Player.Character
-        if character then
-            for _, part in next, character:GetDescendants() do
-                if part:IsA("BasePart") then
-                    pcall(function() part.CanCollide = true end)
-                end
-            end
-        end
-    end
-end
-
-local function setFly(enabled)
-    FLY_ENABLED = enabled
-    if not enabled then
-        local character = Player.Character
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-        if root then
-            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-        end
-    end
-end
 
 local GOAL_PART_NAMES = {
     ["Goal"]        = true,
@@ -1592,9 +1491,9 @@ local function scheduleJumpShot()
     end)
 end
 
-local jumpConn = UIS.JumpRequest:Connect(function()
+local jumpConn = UIS.JumpRequest:Connect(newcclosure(function()
     scheduleJumpShot()
-end)
+end))
 table.insert(connections, jumpConn)
 
 local lastJumpState = false
@@ -1627,13 +1526,6 @@ local cfgDefaults = {
     JumpShot       = false,
     JumpShotDelay  = 0.32,
     AutoBody       = false,
-    SpeedHack      = false,
-    SpeedValue     = 30,
-    HighJump       = false,
-    JumpValue      = 50,
-    Noclip         = false,
-    Fly            = false,
-    FlySpeed       = 40,
     AutoGuard      = false,
     AntiTravel     = false,
     FpsBooster     = false,
@@ -1707,9 +1599,6 @@ end)()
 MAX_POWER_ENABLED      = cfg.MaxPower
 JUMP_SHOT_ENABLED      = cfg.JumpShot
 JUMP_SHOT_DELAY        = cfg.JumpShotDelay
-SPEED_VALUE            = cfg.SpeedValue
-JUMP_VALUE             = cfg.JumpValue
-FLY_SPEED              = cfg.FlySpeed
 CLICK_TO_SHOOT_ENABLED = cfg.ClickToShoot
 ARC_STYLE              = cfg.ArcStyle or "high"
 
@@ -1822,7 +1711,7 @@ local function isOverOwnUi(x, y)
     return false
 end
 
-local clickToShootConn = UIS.InputBegan:Connect(function(input, gameProcessed)
+local clickToShootConn = UIS.InputBegan:Connect(newcclosure(function(input, gameProcessed)
     if not CLICK_TO_SHOOT_ENABLED then return end
     if not running then return end
     local isMouse = input.UserInputType == Enum.UserInputType.MouseButton1
@@ -1841,7 +1730,7 @@ local clickToShootConn = UIS.InputBegan:Connect(function(input, gameProcessed)
 
     if not getHeldBall() then return end
     shootAtGoal()
-end)
+end))
 table.insert(connections, clickToShootConn)
 
 local Window = Blossom.new({ Title = "Aural Hub", Script = "auralphenom.lua", Build = "basketball" })
@@ -1893,7 +1782,7 @@ task.spawn(function()
     end
 end)
 
-ToggleButton.InputBegan:Connect(function(input)
+ToggleButton.InputBegan:Connect(newcclosure(function(input)
     if activeInput then return end
     if input.UserInputType ~= Enum.UserInputType.Touch
         and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
@@ -1901,9 +1790,9 @@ ToggleButton.InputBegan:Connect(function(input)
     moved = false
     dragStart = input.Position
     startPosition = ToggleButton.Position
-end)
+end))
 
-UIS.InputChanged:Connect(function(input)
+UIS.InputChanged:Connect(newcclosure(function(input)
     if input ~= activeInput then return end
     local delta = input.Position - dragStart
     if not moved and delta.Magnitude >= DRAG_THRESHOLD then moved = true end
@@ -1913,16 +1802,16 @@ UIS.InputChanged:Connect(function(input)
             startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
         )
     end
-end)
+end))
 
-UIS.InputEnded:Connect(function(input)
+UIS.InputEnded:Connect(newcclosure(function(input)
     if input ~= activeInput then return end
     activeInput = nil
     if not moved then
         pcall(function() Window:Toggle() end)
         updateToggleVisual()
     end
-end)
+end))
 
 table.insert(connections, PlayerGui.ChildRemoved:Connect(function(child)
     if child and child.Name == "AuralToggleGui" then
@@ -1979,9 +1868,6 @@ end })
 
 local BodySection    = MoveTab:Section({ Name = "Body",         Icon = "smile",     Side = 1 })
 local GuardSection   = MoveTab:Section({ Name = "Guard",        Icon = "shield",    Side = 2 })
-local SpeedSection   = MoveTab:Section({ Name = "Speed",        Icon = "zap",       Side = 1 })
-local JumpSection    = MoveTab:Section({ Name = "Jump",         Icon = "arrow-up",  Side = 2 })
-local NoclipSection  = MoveTab:Section({ Name = "Noclip / Fly", Icon = "wind",      Side = 1 })
 local TravelSection  = MoveTab:Section({ Name = "Anti-Travel",  Icon = "globe",     Side = 2 })
 local RangeSection   = MoveTab:Section({ Name = "Range",        Icon = "crosshair", Side = 2 })
 
@@ -2015,40 +1901,12 @@ GuardSection:Toggle({ Name = "Auto Guard", Default = cfg.AutoGuard, Callback = f
     cfg.AutoGuard = state
 end })
 
-SpeedSection:Toggle({ Name = "Walkspeed", Default = cfg.SpeedHack, Callback = function(state)
-    setSpeed(state)
-    cfg.SpeedHack = state
-end })
-SpeedSection:Slider({ Name = "Speed Value", Min = 16, Max = 23, Default = cfg.SpeedValue, Decimals = 0, Suffix = " stds/s", Callback = function(value)
-    SPEED_VALUE = value
-    cfg.SpeedValue = value
-end })
 
 RangeSection:Toggle({ Name = "Range Indicator", Default = false, Callback = function(state)
     setRangeIndicator(state)
 end })
 
-JumpSection:Toggle({ Name = "High Jump", Default = cfg.HighJump, Callback = function(state)
-    setJump(state)
-    cfg.HighJump = state
-end })
-JumpSection:Slider({ Name = "Jump Height", Min = 7, Max = 200, Default = cfg.JumpValue, Decimals = 0, Suffix = " stds", Callback = function(value)
-    JUMP_VALUE = value
-    cfg.JumpValue = value
-end })
 
-NoclipSection:Toggle({ Name = "Noclip", Default = cfg.Noclip, Callback = function(state)
-    setNoclip(state)
-    cfg.Noclip = state
-end })
-NoclipSection:Toggle({ Name = "Fly", Default = cfg.Fly, Callback = function(state)
-    setFly(state)
-    cfg.Fly = state
-end })
-NoclipSection:Slider({ Name = "Fly Speed", Min = 10, Max = 150, Default = cfg.FlySpeed, Decimals = 0, Suffix = " stds/s", Callback = function(value)
-    FLY_SPEED = value
-    cfg.FlySpeed = value
-end })
 
 TravelSection:Toggle({ Name = "Enabled", Default = cfg.AntiTravel, Callback = function(state)
     ANTI_TRAVEL_ENABLED = state
@@ -2069,15 +1927,8 @@ local function applyConfig(loaded)
     MAX_POWER_ENABLED      = cfg.MaxPower
     JUMP_SHOT_ENABLED      = cfg.JumpShot
     JUMP_SHOT_DELAY        = cfg.JumpShotDelay
-    SPEED_VALUE            = cfg.SpeedValue
-    JUMP_VALUE             = cfg.JumpValue
-    FLY_SPEED              = cfg.FlySpeed
     CLICK_TO_SHOOT_ENABLED = cfg.ClickToShoot
     ARC_STYLE              = cfg.ArcStyle or "high"
-    setSpeed(cfg.SpeedHack)
-    setJump(cfg.HighJump)
-    setNoclip(cfg.Noclip)
-    setFly(cfg.Fly)
     setAutoBody(cfg.AutoBody)
     setAutoGuard(cfg.AutoGuard)
     setFpsBoost(cfg.FpsBooster)
@@ -2171,10 +2022,6 @@ end })
 
 task.defer(function()
     if cfg.AutoBody    then setAutoBody(true)   end
-    if cfg.SpeedHack   then setSpeed(true)       end
-    if cfg.HighJump    then setJump(true)        end
-    if cfg.Noclip      then setNoclip(true)      end
-    if cfg.Fly         then setFly(true)         end
     if cfg.AutoGuard   then setAutoGuard(true)   end
     if cfg.FpsBooster  then setFpsBoost(true)    end
     if cfg.AntiTravel  then
@@ -2214,30 +2061,14 @@ local function cleanup()
     local hum = character and character:FindFirstChildOfClass("Humanoid")
     if hum then
         hum.AutoRotate = true
-        if savedWalkSpeed  then hum.WalkSpeed = savedWalkSpeed end
-        if savedJumpHeight then pcall(function() hum.JumpHeight = savedJumpHeight end) end
-        if savedJumpPower  then pcall(function() hum.JumpPower  = savedJumpPower  end) end
+        -- WalkSpeed/JumpPower were never modified; nothing to restore.
     end
-    if NOCLIP_ENABLED and character then
-        for _, part in next, character:GetDescendants() do
-            if part:IsA("BasePart") then
-                pcall(function() part.CanCollide = true end)
-            end
-        end
-    end
-    if root then
-        root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-    end
-    SPEED_ENABLED = false
-    JUMP_ENABLED = false
-    NOCLIP_ENABLED = false
-    FLY_ENABLED = false
 
-    if _G.__moscowCleanup == cleanup then
-        _G.__moscowCleanup = nil
+    if _G.__msc == cleanup then
+        _G.__msc = nil
     end
 end
 
-_G.__moscowCleanup = cleanup
+_G.__msc = cleanup
 
 setFpsBoost(false)
