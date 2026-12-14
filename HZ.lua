@@ -29,73 +29,6 @@ if getgenv().aural then
 end
 getgenv().aural = true
 
-task.wait(1)
-
-for _, actor in pairs(getactors()) do
-    run_on_actor(actor, [[
-        local reporter = filtergc("table", {
-            Keys = { 3 },
-            KeyValuePairs = { [2] = ":anticheat:" }
-        }, true);
-
-        if not reporter then
-            return;
-        end;
-
-        local original;
-        original = hookfunction(reporter[0], newcclosure(function(...)
-            local event = ...;
-
-            local is_report = (type(event) == "string") and (event:find("anticheat") ~= nil);
-
-            if not is_report then
-                return original(...);
-            end;
-
-            return "133572428:ping:";
-        end));
-
-        -- Hide the hooked function from stack traces (if the executor supports it)
-        if setstackhidden then
-            pcall(setstackhidden, reporter[0], true);
-        end;
-    ]]);
-end;
-
-for _, actor in pairs(getactors()) do
-	run_on_actor(actor, [=[
-		local players = game:GetService("Players")
-		local player = players.LocalPlayer
-		local char = player.Character or player.CharacterAdded:Wait()
-		local hum = char:WaitForChild("Humanoid")
-
-		local conns = getconnections(hum.MoveToFinished)
-		local conns2 = getconnections(hum.Changed)
-		--print("Connection count:", #conns)
-		--print("Connection count:", #conns2)
-
-		for i, conn in conns do
-			--print(i, conn.State, conn.Function)
-			if conn.Function then
-				local src, line = debug.info(conn.Function, "sl")
-				--print("Script:", src, "Line:", line)
-				conn:Disable()
-				--print("disabled")
-			end
-		end
-
-		for i, conn in conns2 do
-			if conn.Function then
-            --print(conn.Function)
-            local src, line = debug.info(conn.Function, "sl")
-				--print("Script:", src, "Line:", line)
-				conn:Disable()
-				--print("more disabled")
-			end
-		end
-	]=])
-end
-
 local AuralV2 = (function()
 
 local Players = cloneref(game:GetService("Players"))
@@ -14535,7 +14468,7 @@ end
 
 function hookactors()
     if type(getactors) ~= "function" or type(run_on_actor) ~= "function" or not state.actorname then return end
-    local ok, actors = pcall(getactors)
+    local ok, actors = pcall(getdeletedactors)
     if not ok or type(actors) ~= "table" then return end
     local code = "local __silentaimtable = " .. string.format("%q", state.actorname) .. " " .. actorcode
     for _, actor in actors do
