@@ -38,6 +38,7 @@ local TextService = cloneref(game:GetService("TextService"))
 local ContentProvider = cloneref(game:GetService("ContentProvider"))
 local Lighting = cloneref(game:GetService("Lighting"))
 local RunService = cloneref(game:GetService("RunService"))
+
 local LucideIcons = {}
 pcall(function()
 	local src = game:HttpGet(LPH_ENCSTR("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/src/Icons.lua"))
@@ -7215,6 +7216,8 @@ end
 
 return AuralV2
 end)()
+
+local Blossom = loadstring(game:HttpGet("https://raw.githubusercontent.com/concurrentccu/mystudies/refs/heads/main/testing.luau"))()
 
 local startTime = os.clock()
 local syn = rawget(_G, "syn")
@@ -14466,9 +14469,15 @@ do
     end
 end
 
+local function mainactors()
+    local actors = getactors()
+    if #actors > 0 then return actors end
+    return getdeletedactors()
+end
+
 function hookactors()
-    if type(getactors) ~= "function" or type(run_on_actor) ~= "function" or not state.actorname then return end
-    local ok, actors = pcall(getdeletedactors)
+    if type(run_on_actor) ~= "function" or not state.actorname then return end
+    local ok, actors = pcall(mainactors)
     if not ok or type(actors) ~= "table" then return end
     local code = "local __silentaimtable = " .. string.format("%q", state.actorname) .. " " .. actorcode
     for _, actor in actors do
@@ -17337,7 +17346,6 @@ end
 end
 
 do
-    local Blossom = loadstring(game:HttpGet("https://raw.githubusercontent.com/concurrentccu/mystudies/refs/heads/main/testing.luau"))()
     local BlossomWindow = Blossom.new({
         Title = "Aural V2",
         Script = "AuralV2",
@@ -17626,6 +17634,9 @@ local auralsilent = auralSection:AddToggle({
     Keybind = { Default = s.Shooting.AuralKeybind or Enum.KeyCode.Unknown, Mode = "Toggle" },
     Callback = function(value)
         s.Shooting.AuralEnabled = value
+		if not mainactors then
+			notify("Aural Silent aim might be patched, please ping developers if you see this notification.", "warning", 10)
+		end
         if value then
             s.Shooting.FatalEnabled = false
             s.Shooting.Mode = "Aural"
