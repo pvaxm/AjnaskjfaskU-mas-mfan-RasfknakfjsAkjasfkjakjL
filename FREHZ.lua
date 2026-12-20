@@ -346,30 +346,7 @@ Ophyn.new({
         getgenv().__aural_janitor = J
         J:AutoTrack()
         
-        local Airflow = loadstring(game:HttpGet("https://raw.githubusercontent.com/PookiePepelsss/Airflow-UI/refs/heads/main/Source.luau"))()
-        
-        -- // Custom logo (asset id provided by Aural team)
-        if Airflow.Assets then
-            Airflow.Assets.Logo = "rbxassetid://98317435813811"
-        end
-        
-        -- // NavyBlue midnight-blue theme (matches Aural Basketball v3)
-        Airflow.Themes.NavyBlue = {
-            Background  = Color3.fromRGB(8,  14, 28),
-            Surface     = Color3.fromRGB(12, 19, 36),
-            Surface2    = Color3.fromRGB(16, 24, 44),
-            Surface3    = Color3.fromRGB(28, 38, 62),
-            Stroke      = Color3.fromRGB(24, 34, 56),
-            StrokeHover = Color3.fromRGB(58, 80, 128),
-            Accent      = Color3.fromRGB(90, 140, 255),
-            AccentDark  = Color3.fromRGB( 6, 12, 26),
-            Text        = Color3.fromRGB(220, 228, 248),
-            Muted       = Color3.fromRGB(110, 125, 165),
-            Glow        = Color3.fromRGB(200, 215, 255),
-            Warning     = Color3.fromRGB(240, 176, 108),
-            Success     = Color3.fromRGB(150, 220, 170),
-            Error       = Color3.fromRGB(240, 120, 120),
-        }
+        local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
         
         local _oth = (getgenv and getgenv().oth) or rawget(getfenv(), "oth")
         local hookfunction = (_oth and _oth.hook) or hookfunction
@@ -1655,91 +1632,42 @@ Ophyn.new({
             end
         end
         
-        local Window = Airflow:CreateWindow({
-            Name = "Aural Freemium",
-            LoadingSubtitle = "Hoopz",
-            Theme = "NavyBlue",
-            ToggleUIKeybind = "RightShift",
+        local isMobileDevice = UserInputService.TouchEnabled
+
+        local Window = WindUI:CreateWindow({
+            Title = "Aural Freemium",
+            Icon = "rbxassetid://98317435813811",
+            Author = "Hoopz",
+            Folder = "Aural",
             Size = UDim2.fromOffset(620, 480),
             MinSize = Vector2.new(480, 360),
             MaxSize = Vector2.new(1000, 700),
-            MaxNotifications = 4,
-            KeepOnScreen = true,
-            OpenButton = { Title = "Aural Freemium" },
-            Loading = {
-                Enabled = true,
+            ToggleKey = Enum.KeyCode.RightShift,
+            Theme = "Dark",
+            Transparent = true,
+            HasOutline = true,
+            SideBarWidth = 200,
+            OpenButton = {
                 Title = "Aural Freemium",
-                Text = "Starting",
-                Steps = { "Preparing interface", "Loading features", "Almost there" },
-                Duration = 4.6,
-            },
-            ConfigurationSaving = {
-                Enabled = true,
-                FolderName = "Aural",
-                FileName = "default",
-            },
-            Home = {
-                Name = "Home",
-                Desc = "Session",
-                Icon = "house",
-                Welcome = "Hello, ",
-                Greeting = "Good to see you.",
-                SectionName = "System info",
-                Stats = { "FPS", "Ping", "Executor", "Game", "Region", "Time", "Players", "Uptime" },
-                TimeFormat = "%H:%M",
-                Pages = {
-                    {
-                        Name = "Changelog",
-                        Icon = "scroll-text",
-                        Entries = {
-                            {
-                                Title = "Freemium",
-                                Tag = "Latest",
-                                Changes = {
-                                    "Airflow UI with NavyBlue theme",
-                                    "Silent aim, auto guard, ball magnet, ball reach",
-                                    "Config saving enabled",
-                                },
-                            },
-                        },
-                    },
-                    {
-                        Name = "Info",
-                        Icon = "info",
-                        Content = "Aural Hub Freemium. discord.gg/auralhub",
-                    },
-                },
+                Enabled = isMobileDevice,
+                Draggable = true,
+                CornerRadius = UDim.new(0, 8),
+                StrokeThickness = 2,
             },
         })
         
-        -- // Resize logo to 45×42 (50% larger than Airflow default 30×28)
-        pcall(function()
-            if Window._logo then
-                Window._logo.Size     = UDim2.fromOffset(45, 42)
-                Window._logo.Position = UDim2.fromOffset(16, 21)
-            end
-        end)
-        
-        local HomeTab = Window.Home
-        
-        if not Airflow.Touch and Window.OpenButton then
-            Window.OpenButton.Visible = false
-        end
-        
-        -- Logo resized via Window._logo above; no extra defer needed.
-        
-        local OffenseTab = Window:CreateTab({
-            Name = "Offense",
+        local OffenseTab = Window:Tab({
+            Title = "Offense",
             Desc = "Silent aim and shot control",
             Icon = "swords",
         })
-        
-        OffenseTab:CreateSection("Silent Aim")
-        
-        OffenseTab:CreateToggle({
-            Name = "Enable Aural Silent Aim",
+
+        OffenseTab:Section({ Title = "Silent Aim" })
+
+        OffenseTab:Toggle({
+            Title = "Enable Aural Silent Aim",
             Desc = "Core aim assist",
-            CurrentValue = s.Shooting.AuralEnabled,
+            Value = s.Shooting.AuralEnabled,
             Flag = "AuralEnabled",
             Callback = function(value)
                 s.Shooting.AuralEnabled = value
@@ -1748,106 +1676,102 @@ Ophyn.new({
                 end
             end,
         })
-        
-        OffenseTab:CreateSlider({
-            Name = "Shot Y axis offset",
+
+        OffenseTab:Slider({
+            Title = "Shot Y axis offset",
             Desc = "Vertical arc adjustment",
-            Range = { -10, 10 },
-            Increment = 0.1,
-            CurrentValue = s.Shooting.ShotYAxis,
+            Step = 0.1,
+            Value = { Min = -10, Max = 10, Default = s.Shooting.ShotYAxis },
             Flag = "ShotYAxis",
             Callback = function(v)
                 s.Shooting.ShotYAxis = v
             end,
         })
-        
-        OffenseTab:CreateSlider({
-            Name = "Shot delay",
+
+        OffenseTab:Slider({
+            Title = "Shot delay",
             Desc = "Delay before releasing",
-            Range = { 0.15, 0.42 },
-            Increment = 0.01,
-            CurrentValue = s.Shooting.ShotDelay,
+            Step = 0.01,
+            Value = { Min = 0.15, Max = 0.42, Default = s.Shooting.ShotDelay },
             Flag = "ShotDelay",
             Callback = function(v)
                 s.Shooting.ShotDelay = v
             end,
         })
-        
-        OffenseTab:CreateDivider()
-        
-        OffenseTab:CreateSection("Shot Delay Randomization")
-        
-        OffenseTab:CreateToggle({
-            Name = "Randomize shot delay",
+
+        OffenseTab:Space()
+
+        OffenseTab:Section({ Title = "Shot Delay Randomization" })
+
+        OffenseTab:Toggle({
+            Title = "Randomize shot delay",
             Desc = "Vary the release timing",
-            CurrentValue = s.Shooting.RandomizeShotDelay,
+            Value = s.Shooting.RandomizeShotDelay,
             Flag = "RandomizeShotDelay",
             Callback = function(v)
                 s.Shooting.RandomizeShotDelay = v
             end,
         })
-        
-        OffenseTab:CreateSlider({
-            Name = "Min delay",
+
+        OffenseTab:Slider({
+            Title = "Min delay",
             Desc = "Lower bound",
-            Range = { 0, 1 },
-            Increment = 0.01,
-            CurrentValue = s.Shooting.ShotDelayMin,
+            Step = 0.01,
+            Value = { Min = 0, Max = 1, Default = s.Shooting.ShotDelayMin },
             Flag = "ShotDelayMin",
             Callback = function(v)
                 s.Shooting.ShotDelayMin = v
             end,
         })
-        
-        OffenseTab:CreateSlider({
-            Name = "Max delay",
+
+        OffenseTab:Slider({
+            Title = "Max delay",
             Desc = "Upper bound",
-            Range = { 0, 1 },
-            Increment = 0.01,
-            CurrentValue = s.Shooting.ShotDelayMax,
+            Step = 0.01,
+            Value = { Min = 0, Max = 1, Default = s.Shooting.ShotDelayMax },
             Flag = "ShotDelayMax",
             Callback = function(v)
                 s.Shooting.ShotDelayMax = v
             end,
         })
-        
-        OffenseTab:CreateDivider()
-        
-        OffenseTab:CreateSection("Magnet Handoff")
-        
-        OffenseTab:CreateToggle({
-            Name = "Defer shot on magnet steal",
+
+        OffenseTab:Space()
+
+        OffenseTab:Section({ Title = "Magnet Handoff" })
+
+        OffenseTab:Toggle({
+            Title = "Defer shot on magnet steal",
             Desc = "Skip the shot when the magnet just delivered the ball",
-            CurrentValue = s.Shooting.DeferOnMagnetSteal,
+            Value = s.Shooting.DeferOnMagnetSteal,
             Flag = "DeferOnMagnetSteal",
             Callback = function(v)
                 s.Shooting.DeferOnMagnetSteal = v
             end,
         })
         
-        local DefenseTab = Window:CreateTab({
-            Name = "Defense",
+        local DefenseTab = Window:Tab({
+            Title = "Defense",
             Desc = "Guard, magnet, reach, speed",
             Icon = "shield",
         })
-        
-        DefenseTab:CreateSection("Auto Guard")
-        
-        uiToggles.guard = DefenseTab:CreateToggle({
-            Name = "Auto guard",
+
+        DefenseTab:Section({ Title = "Auto Guard" })
+
+        uiToggles.guard = DefenseTab:Toggle({
+            Title = "Auto guard",
             Desc = "Positioning defense",
-            CurrentValue = s.Defending.AutoGuard,
+            Value = s.Defending.AutoGuard,
             Flag = "AutoGuard",
             Callback = function(value)
                 s.Defending.AutoGuard = value
                 if value then enableAutoGuard() else disableAutoGuard() end
             end,
         })
-        
-        DefenseTab:CreateToggle({
-            Name = "Auto guard button",
+
+        DefenseTab:Toggle({
+            Title = "Auto guard button",
             Desc = "On-screen mobile button",
-            CurrentValue = s.Defending.AutoGuardButton,
+            Value = s.Defending.AutoGuardButton,
             Flag = "AutoGuardButton",
             Callback = function(v)
                 s.Defending.AutoGuardButton = v
@@ -1868,14 +1792,14 @@ Ophyn.new({
                 end
             end,
         })
-        
-        DefenseTab:CreateKeybind({
-            Name = "Guard keybind",
+
+        DefenseTab:Keybind({
+            Title = "Guard keybind",
             Desc = "Toggle auto guard",
-            CurrentKeybind = s.Defending.AutoGuardKeybind or "K",
+            Value = s.Defending.AutoGuardKeybind or "K",
             Flag = "AutoGuardKeybind",
-            OnChanged = function(Key)
-                s.Defending.AutoGuardKeybind = Key.Name
+            Callback = function(Key)
+                s.Defending.AutoGuardKeybind = Key
             end,
         })
         
@@ -1885,19 +1809,18 @@ Ophyn.new({
             s.Defending.AutoGuard = not s.Defending.AutoGuard
             if s.Defending.AutoGuard then enableAutoGuard() else disableAutoGuard() end
             if uiToggles.guard then pcall(function() uiToggles.guard:Set(s.Defending.AutoGuard) end) end
-            Airflow:Notify({
+            WindUI:Notify({
                 Title = "Auto Guard",
                 Content = s.Defending.AutoGuard and "enabled" or "disabled",
                 Duration = 1.5,
                 Icon = "shield",
-                Type = s.Defending.AutoGuard and "Success" or "Warning",
             })
         end))
-        
-        DefenseTab:CreateToggle({
-            Name = "Guard nearest if no dribbler",
+
+        DefenseTab:Toggle({
+            Title = "Guard nearest if no dribbler",
             Desc = "Fall back to nearest player",
-            CurrentValue = s.Defending.AutoGuardNearest,
+            Value = s.Defending.AutoGuardNearest,
             Flag = "AutoGuardNearest",
             Callback = function(v)
                 s.Defending.AutoGuardNearest = v
@@ -1905,52 +1828,50 @@ Ophyn.new({
             end,
         })
         
-        DefenseTab:CreateSlider({
-            Name = "Guard range",
+        DefenseTab:Slider({
+            Title = "Guard range",
             Desc = "Detection radius",
-            Range = { 10, 60 },
-            Increment = 1,
-            CurrentValue = s.Defending.AutoGuardRange,
+            Step = 1,
+            Value = { Min = 10, Max = 60, Default = s.Defending.AutoGuardRange },
             Flag = "AutoGuardRange",
             Callback = function(v)
                 s.Defending.AutoGuardRange = v
             end,
         })
-        
-        DefenseTab:CreateSlider({
-            Name = "Prediction strength",
+
+        DefenseTab:Slider({
+            Title = "Prediction strength",
             Desc = "How far ahead to intercept",
-            Range = { 0.1, 1.0 },
-            Increment = 0.01,
-            CurrentValue = s.Defending.GuardPrediction,
+            Step = 0.01,
+            Value = { Min = 0.1, Max = 1.0, Default = s.Defending.GuardPrediction },
             Flag = "GuardPrediction",
             Callback = function(v)
                 s.Defending.GuardPrediction = v
             end,
         })
-        
-        DefenseTab:CreateDivider()
-        
-        DefenseTab:CreateSection("Ball Magnet")
-        
-        uiToggles.magnet = DefenseTab:CreateToggle({
-            Name = "Ball magnet",
+
+        DefenseTab:Space()
+
+        DefenseTab:Section({ Title = "Ball Magnet" })
+
+        uiToggles.magnet = DefenseTab:Toggle({
+            Title = "Ball magnet",
             Desc = "Pull loose balls",
-            CurrentValue = s.Ball.BallMags,
+            Value = s.Ball.BallMags,
             Flag = "BallMags",
             Callback = function(value)
                 s.Ball.BallMags = value
                 if value then enableMagnet() else disableMagnet() end
             end,
         })
-        
-        DefenseTab:CreateKeybind({
-            Name = "Magnet keybind",
+
+        DefenseTab:Keybind({
+            Title = "Magnet keybind",
             Desc = "Toggle ball magnet",
-            CurrentKeybind = s.Ball.MagnetKeybind or "M",
+            Value = s.Ball.MagnetKeybind or "M",
             Flag = "MagnetKeybind",
-            OnChanged = function(Key)
-                s.Ball.MagnetKeybind = Key.Name
+            Callback = function(Key)
+                s.Ball.MagnetKeybind = Key
             end,
         })
         
@@ -1960,32 +1881,30 @@ Ophyn.new({
             s.Ball.BallMags = not s.Ball.BallMags
             if s.Ball.BallMags then enableMagnet() else disableMagnet() end
             if uiToggles.magnet then pcall(function() uiToggles.magnet:Set(s.Ball.BallMags) end) end
-            Airflow:Notify({
+            WindUI:Notify({
                 Title = "Ball Magnet",
                 Content = s.Ball.BallMags and "enabled" or "disabled",
                 Duration = 1.5,
                 Icon = "magnet",
-                Type = s.Ball.BallMags and "Success" or "Warning",
             })
         end))
         
-        DefenseTab:CreateSlider({
-            Name = "Magnet size",
+        DefenseTab:Slider({
+            Title = "Magnet size",
             Desc = "Radius of the magnet hitbox",
-            Range = { 1, 50 },
-            Increment = 1,
-            CurrentValue = s.Ball.BallMagRange,
+            Step = 1,
+            Value = { Min = 1, Max = 50, Default = s.Ball.BallMagRange },
             Flag = "BallMagRange",
             Callback = function(v)
                 s.Ball.BallMagRange = v
                 if magnetHitbox then magnetHitbox.Size = Vector3.new(v, v, v) end
             end,
         })
-        
-        DefenseTab:CreateToggle({
-            Name = "Magnet visualizer",
+
+        DefenseTab:Toggle({
+            Title = "Magnet visualizer",
             Desc = "Show the magnet sphere",
-            CurrentValue = s.Ball.BallMagVisualizer,
+            Value = s.Ball.BallMagVisualizer,
             Flag = "BallMagVisualizer",
             Callback = function(v)
                 s.Ball.BallMagVisualizer = v
@@ -1994,29 +1913,29 @@ Ophyn.new({
                 end
             end,
         })
-        
-        DefenseTab:CreateDivider()
-        
-        DefenseTab:CreateSection("Ball Reach")
-        
-        uiToggles.reach = DefenseTab:CreateToggle({
-            Name = "Ball reach",
+
+        DefenseTab:Space()
+
+        DefenseTab:Section({ Title = "Ball Reach" })
+
+        uiToggles.reach = DefenseTab:Toggle({
+            Title = "Ball reach",
             Desc = "Steal at distance",
-            CurrentValue = s.Ball.BallReach,
+            Value = s.Ball.BallReach,
             Flag = "BallReach",
             Callback = function(value)
                 s.Ball.BallReach = value
                 if value then enableReach() else disableReach() end
             end,
         })
-        
-        DefenseTab:CreateKeybind({
-            Name = "Reach keybind",
+
+        DefenseTab:Keybind({
+            Title = "Reach keybind",
             Desc = "Toggle ball reach",
-            CurrentKeybind = s.Ball.ReachKeybind or "N",
+            Value = s.Ball.ReachKeybind or "N",
             Flag = "ReachKeybind",
-            OnChanged = function(Key)
-                s.Ball.ReachKeybind = Key.Name
+            Callback = function(Key)
+                s.Ball.ReachKeybind = Key
             end,
         })
         
@@ -2026,31 +1945,29 @@ Ophyn.new({
             s.Ball.BallReach = not s.Ball.BallReach
             if s.Ball.BallReach then enableReach() else disableReach() end
             if uiToggles.reach then pcall(function() uiToggles.reach:Set(s.Ball.BallReach) end) end
-            Airflow:Notify({
+            WindUI:Notify({
                 Title = "Ball Reach",
                 Content = s.Ball.BallReach and "enabled" or "disabled",
                 Duration = 1.5,
                 Icon = "hand",
-                Type = s.Ball.BallReach and "Success" or "Warning",
             })
         end))
         
-        DefenseTab:CreateSlider({
-            Name = "Reach size",
+        DefenseTab:Slider({
+            Title = "Reach size",
             Desc = "Steal radius",
-            Range = { 1, 20 },
-            Increment = 1,
-            CurrentValue = s.Ball.BallReachRange or 10,
+            Step = 1,
+            Value = { Min = 1, Max = 20, Default = s.Ball.BallReachRange or 10 },
             Flag = "BallReachRange",
             Callback = function(v)
                 s.Ball.BallReachRange = v
             end,
         })
-        
-        DefenseTab:CreateToggle({
-            Name = "Reach visualizer",
+
+        DefenseTab:Toggle({
+            Title = "Reach visualizer",
             Desc = "Show the reach sphere",
-            CurrentValue = s.Ball.BallReachVisualizer,
+            Value = s.Ball.BallReachVisualizer,
             Flag = "BallReachVisualizer",
             Callback = function(v)
                 s.Ball.BallReachVisualizer = v
@@ -2062,46 +1979,45 @@ Ophyn.new({
                 end
             end,
         })
-        
-        DefenseTab:CreateDivider()
-        
-        DefenseTab:CreateSection("Speed Boost")
-        
-        DefenseTab:CreateToggle({
-            Name = "Speed boost",
+
+        DefenseTab:Space()
+
+        DefenseTab:Section({ Title = "Speed Boost" })
+
+        DefenseTab:Toggle({
+            Title = "Speed boost",
             Desc = "Movement multiplier",
-            CurrentValue = s.Player.Walkspeed,
+            Value = s.Player.Walkspeed,
             Flag = "Walkspeed",
             Callback = function(value)
                 s.Player.Walkspeed = value
                 if value then enableSpeedBoost() else disableSpeedBoost() end
             end,
         })
-        
-        DefenseTab:CreateSlider({
-            Name = "Speed multiplier",
+
+        DefenseTab:Slider({
+            Title = "Speed multiplier",
             Desc = "Applied to base walk speed",
-            Range = { 1, 1.55 },
-            Increment = 0.01,
-            CurrentValue = s.Player.WSvalue,
+            Step = 0.01,
+            Value = { Min = 1, Max = 1.55, Default = s.Player.WSvalue },
             Flag = "WSvalue",
             Callback = function(v)
                 s.Player.WSvalue = v
             end,
         })
         
-        local VisualizeTab = Window:CreateTab({
-            Name = "Visualize",
+        local VisualizeTab = Window:Tab({
+            Title = "Visualize",
             Desc = "On-screen cues",
             Icon = "eye",
         })
-        
-        VisualizeTab:CreateSection("Indicators")
-        
-        VisualizeTab:CreateToggle({
-            Name = "Aimbot range indicator",
+
+        VisualizeTab:Section({ Title = "Indicators" })
+
+        VisualizeTab:Toggle({
+            Title = "Aimbot range indicator",
             Desc = "Highlight when a shot is available",
-            CurrentValue = s.Visuals.ShotIndicator,
+            Value = s.Visuals.ShotIndicator,
             Flag = "ShotIndicator",
             Callback = function(value)
                 s.Visuals.ShotIndicator = value
@@ -2136,11 +2052,11 @@ Ophyn.new({
             end,
         })
         
-        VisualizeTab:CreateDropdown({
-            Name = "Indicator color",
+        VisualizeTab:Dropdown({
+            Title = "Indicator color",
             Desc = "Highlight tint",
-            Options = { "Blue", "Lavender", "Purple", "Green", "Red", "Yellow", "Orange", "Pink", "White" },
-            CurrentOption = s.Visuals.IndicatorColor or "Blue",
+            Values = { "Blue", "Lavender", "Purple", "Green", "Red", "Yellow", "Orange", "Pink", "White" },
+            Value = s.Visuals.IndicatorColor or "Blue",
             Flag = "IndicatorColor",
             Callback = function(v)
                 s.Visuals.IndicatorColor = v
@@ -2148,41 +2064,39 @@ Ophyn.new({
             end,
         })
         
-        local UtilityTab = Window:CreateTab({
-            Name = "Utility",
+        local UtilityTab = Window:Tab({
+            Title = "Utility",
             Desc = "Session controls",
             Icon = "list",
         })
-        
-        UtilityTab:CreateSection("Interface")
-        
-        if not Airflow.Touch then
-            UtilityTab:CreateToggle({
-                Name = "Show reopen pill",
+
+        UtilityTab:Section({ Title = "Interface" })
+
+        if not isMobileDevice then
+            UtilityTab:Toggle({
+                Title = "Show reopen pill",
                 Desc = "Floating button that reopens the UI",
-                CurrentValue = false,
+                Value = false,
                 Flag = "ShowPill",
                 Callback = function(v)
-                    if Window.OpenButton then
-                        Window.OpenButton.Visible = v
-                    end
+                    Window:EditOpenButton({ Enabled = v })
                 end,
             })
         end
-        
-        UtilityTab:CreateSection("Server")
-        
-        UtilityTab:CreateButton({
-            Name = "Rejoin server",
+
+        UtilityTab:Section({ Title = "Server" })
+
+        UtilityTab:Button({
+            Title = "Rejoin server",
             Desc = "Teleport back to this instance",
             Icon = "rotate-cw",
             Callback = function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
             end,
         })
-        
-        UtilityTab:CreateButton({
-            Name = "Server hop",
+
+        UtilityTab:Button({
+            Title = "Server hop",
             Desc = "Find a random open server",
             Icon = "shuffle",
             Callback = function()
@@ -2206,32 +2120,21 @@ Ophyn.new({
                 if #servers > 0 then
                     TeleportService:TeleportToPlaceInstance(game.PlaceId, servers[math.random(1, #servers)], LocalPlayer)
                 else
-                    Airflow:Notify({
+                    WindUI:Notify({
                         Title = "No available servers",
                         Content = "Could not find any open servers.",
                         Duration = 3,
                         Icon = "triangle-alert",
-                        Type = "Warning",
                     })
                 end
             end,
         })
         
-        Window:LoadConfig()
-        
-        if not Airflow.Touch and Window.OpenButton then
-            local savedPill = Airflow.Flags.ShowPill
-            if not (savedPill and savedPill:Get()) then
-                Window.OpenButton.Visible = false
-            end
-        end
-        
-        Airflow:Notify({
+        WindUI:Notify({
             Title = "Aural",
             Content = "practical basketball — loaded",
             Duration = 3,
             Icon = "crown",
-            Type = "Success",
         })
         
         J:Add(function()
@@ -2248,7 +2151,7 @@ Ophyn.new({
             pcall(function() setoob(false) end)
             pcall(function() setPredictionEnabled(false) end)
             pcall(function()
-                if Window then Window:SaveConfig() end
+                if Window then Window:Destroy() end
             end)
         end, nil, "manual_leftovers")
     end,
