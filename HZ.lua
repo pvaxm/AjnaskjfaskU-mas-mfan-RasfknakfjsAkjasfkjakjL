@@ -7248,8 +7248,11 @@ local Janitor = (function()
         elseif kind == "RBXScriptConnection" then
             if obj.Connected then obj:Disconnect() end
         elseif kind == "Instance" then obj:Destroy()
-        elseif kind == "thread" then
-            if coroutine.status(obj) ~= "dead" and obj ~= coroutine.running() then task.cancel(obj) end
+        elseif type(obj) == "thread" then
+            local ok, state = pcall(coroutine.status, obj)
+            if ok and state ~= "dead" and obj ~= coroutine.running() then
+                pcall(task.cancel, obj)
+            end
         elseif kind == "table" or kind == "userdata" then
             for _, name in ipairs(DEFAULT_METHODS) do
                 local ok, fn = pcall(function() return obj[name] end)
@@ -17436,6 +17439,235 @@ if isMobileDevice then
 end
 
     local Window = { _window = BlossomWindow, _categories = {} }
+    local HubViewControls = {}
+    local HubViewIds = {}
+    local HubViewCounter = 0
+    local PendingHubViewTab = nil
+
+    local function addHubViewLayout(kind, label)
+        if type(label) ~= "string" or label == "" then return end
+
+        if kind == "section" then
+            if PendingHubViewTab then
+                table.insert(HubViewControls, {
+                    type = "tab",
+                    label = PendingHubViewTab
+                })
+                PendingHubViewTab = nil
+            end
+
+            table.insert(HubViewControls, {
+                type = "section",
+                label = label
+            })
+        end
+    end
+
+    local function hubViewNumber(value, fallback)
+        local number = tonumber(value)
+        if not number or number ~= number or number == math.huge or number == -math.huge then
+            return fallback
+        end
+        return number
+    end
+
+    local function addHubViewControl(kind, options, callback)
+        options = options or {}
+
+        if kind ~= "toggle" and kind ~= "slider" and kind ~= "dropdown" then
+            return nil
+        end
+
+        if kind == "dropdown" and options.Multi == true then
+            return nil
+        end
+
+        HubViewCounter += 1
+
+        local id = tostring(options.Flag or ("aural_control_" .. tostring(HubViewCounter)))
+        if id == "" then
+            id = "aural_control_" .. tostring(HubViewCounter)
+        end
+
+        local baseId = id
+        local suffix = 1
+        while HubViewIds[id] do
+            suffix += 1
+            id = baseId .. "_" .. tostring(suffix)
+        end
+        HubViewIds[id] = true
+
+        local data = {
+            type = kind,
+            id = id,
+            label = tostring(options.Name or id),
+            callback = callback
+        }
+
+        if kind == "toggle" then
+            data.value = options.Default == true
+
+        elseif kind == "slider" then
+            local minimum = hubViewNumber(options.Min, 0)
+            local maximum = hubViewNumber(options.Max, 100)
+            if maximum <= minimum then
+                HubViewIds[id] = nil
+                return nil
+            end
+
+            local step = hubViewNumber(options.Increment or options.Step, 1)
+            if step <= 0 then step = 1 end
+
+            local value = hubViewNumber(options.Default, minimum)
+            data.min = minimum
+            data.max = maximum
+            data.step = step
+            data.value = math.max(minimum, math.min(maximum, value))
+
+        elseif kind == "dropdown" then
+            local sourceOptions = options.Values or options.Options or {}
+            if type(sourceOptions) ~= "table" then
+                HubViewIds[id] = nil
+                return nil
+            end
+
+            local values = {}
+            local seen = {}
+            for _, item in ipairs(sourceOptions) do
+                if type(item) == "string" and item ~= "" then
+                    if not seen[item] then
+                        seen[item] = true
+                        table.insert(values, item)
+                    end
+                end
+            end
+
+            if #values == 0 then
+                HubViewIds[id] = nil
+                return nil
+            end
+
+            local defaultValue = options.Default
+            local validDefault = false
+            for _, item in ipairs(values) do
+                if item == defaultValue then
+                    validDefault = true
+                    break
+                end
+            end
+            if not validDefault then
+                defaultValue = values[1]
+            end
+
+            data.options = values
+            data.value = defaultValue
+        end
+
+        table.insert(HubViewControls, data)
+        return id
+    end
+
+    local function buildHubViewPanel()
+        local callbacks, panel = {}, {}
+        local pendingTab, pendingSection, sectionControls = nil, nil, {}
+        local acceptedControls = 0
+        local MAX_HUBVIEW_CONTROLS = 80
+
+        local function flushSection()
+            if not pendingSection or #sectionControls == 0 then
+                pendingSection = nil
+                sectionControls = {}
+                return
+            end
+
+            if pendingTab then
+                table.insert(panel, pendingTab)
+                pendingTab = nil
+            end
+
+            table.insert(panel, pendingSection)
+            for _, control in ipairs(sectionControls) do
+                local data = {
+                    type = control.type,
+                    id = control.id,
+                    label = control.label
+                }
+
+                if control.type == "toggle" then
+                    data.value = control.value == true
+                elseif control.type == "slider" then
+                    data.min = control.min
+                    data.max = control.max
+                    data.step = control.step
+                    data.value = control.value
+                elseif control.type == "dropdown" then
+                    data.options = table.clone(control.options)
+                    data.value = control.value
+                end
+
+                if type(data.id) == "string" and data.id ~= ""
+                    and type(data.label) == "string" and data.label ~= "" then
+                    callbacks[data.id] = control.callback
+                    table.insert(panel, data)
+                    acceptedControls += 1
+                end
+            end
+
+            pendingSection = nil
+            sectionControls = {}
+        end
+
+        for _, control in ipairs(HubViewControls) do
+            if acceptedControls >= MAX_HUBVIEW_CONTROLS then
+                break
+            end
+
+            if control.type == "tab" then
+                flushSection()
+                pendingTab = { type = "tab", label = tostring(control.label) }
+            elseif control.type == "section" then
+                flushSection()
+                pendingSection = { type = "section", label = tostring(control.label) }
+            elseif pendingSection and #sectionControls + acceptedControls < MAX_HUBVIEW_CONTROLS
+                and (control.type == "toggle" or control.type == "slider" or control.type == "dropdown") then
+                local valid = type(control.id) == "string" and control.id ~= ""
+                    and type(control.label) == "string" and control.label ~= ""
+
+                if control.type == "toggle" then
+                    valid = valid and type(control.value) == "boolean"
+                elseif control.type == "slider" then
+                    valid = valid and type(control.min) == "number"
+                        and type(control.max) == "number" and control.max > control.min
+                        and type(control.step) == "number" and control.step > 0
+                        and type(control.value) == "number"
+                        and control.value >= control.min and control.value <= control.max
+                elseif control.type == "dropdown" then
+                    valid = valid and type(control.options) == "table"
+                        and #control.options > 0 and type(control.value) == "string"
+                    if valid then
+                        local hasDefault = false
+                        for _, option in ipairs(control.options) do
+                            if type(option) ~= "string" or option == "" then
+                                valid = false
+                                break
+                            end
+                            if option == control.value then
+                                hasDefault = true
+                            end
+                        end
+                        valid = valid and hasDefault
+                    end
+                end
+
+                if valid then
+                    table.insert(sectionControls, control)
+                end
+            end
+        end
+
+        flushSection()
+        return callbacks, panel
+    end
 
     local function wrapDropdown(control)
         function control:Refresh(values)
@@ -17468,7 +17700,11 @@ end
             elseif typeof(key) == "EnumItem" then
                 mapped.Keybind = key
             end
-            return section:Toggle(mapped)
+            local control = section:Toggle(mapped)
+            addHubViewControl("toggle", options, function(value)
+                if control and control.Set then control:Set(value) end
+            end)
+            return control
         end
         function wrapper:AddSlider(options)
             local increment = options.Increment
@@ -17502,10 +17738,43 @@ end
                 Flag = options.Flag,
                 Callback = changed
             })
+            addHubViewControl("slider", options, function(value)
+                if control and control.Set then control:Set(value) end
+            end)
+            return control
+        end
+        function wrapper:AddRangeSlider(options)
+            options = options or {}
+            local defaultRange = options.Default or options.Value or {}
+            local control = section:AddRangeSlider({
+                Name = options.Name,
+                Min = options.Min,
+                Max = options.Max,
+                DefaultMin = options.DefaultMin or defaultRange.min,
+                DefaultMax = options.DefaultMax or defaultRange.max,
+                Increment = options.Increment or options.Step,
+                Suffix = options.Suffix,
+                Flag = options.Flag,
+                Typed = options.Typed,
+                Width = options.Width,
+                Callback = function(minValue, maxValue)
+                    if options.Callback then
+                        options.Callback({
+                            min = minValue,
+                            max = maxValue
+                        })
+                    end
+                end
+            })
+            addHubViewControl("range", options, function(value)
+                if type(value) == "table" and control and control.Set then
+                    control:Set(value.min, value.max)
+                end
+            end)
             return control
         end
         function wrapper:AddDropdown(options)
-            return wrapDropdown(section:Dropdown({
+            local control = wrapDropdown(section:Dropdown({
                 Name = options.Name,
                 Options = options.Values or options.Options or {},
                 Default = options.Default,
@@ -17515,44 +17784,53 @@ end
                 MaxRows = options.MaxRows,
                 Empty = options.Empty
             }))
+            addHubViewControl("dropdown", options, function(value)
+                if control and control.Set then control:Set(value) end
+            end)
+            return control
         end
         function wrapper:AddButton(options)
-            return section:Button({
+            local control = section:Button({
                 Name = options.Text or options.Name,
                 Callback = options.Callback
             })
+            return control
         end
         function wrapper:AddTextBox(options)
-            return section:Textbox({
+            local control = section:Textbox({
                 Name = options.Name,
                 Default = options.Default,
                 Placeholder = options.Placeholder,
                 Flag = options.Flag,
                 Callback = options.Callback
             })
+            return control
         end
         function wrapper:AddColorPicker(options)
-            return section:Colorpicker({
+            local control = section:Colorpicker({
                 Name = options.Name,
                 Default = options.Default,
                 Flag = options.Flag,
                 Callback = options.Callback
             })
+            return control
         end
         function wrapper:AddKeybind(options)
-            return section:Keybind({
+            local control = section:Keybind({
                 Name = options.Name,
                 Default = options.Default,
                 Mode = options.Mode,
                 Flag = options.Flag,
                 Callback = options.Callback
             })
+            return control
         end
         return wrapper
     end
 
     function Window:AddTab(options)
         local categoryName = options.Name or "Main"
+        PendingHubViewTab = categoryName
         if not self._categories[categoryName] then
             self._window:Category(categoryName)
             self._categories[categoryName] = true
@@ -17560,6 +17838,7 @@ end
         local tabWrapper = { _window = self, _name = categoryName, _icon = options.Icon }
         local sharedPageWrapper
         function tabWrapper:AddPage(pageOptions)
+            pageOptions = pageOptions or {}
             if categoryName == "Offense" and sharedPageWrapper then
                 return sharedPageWrapper
             end
@@ -17570,6 +17849,8 @@ end
             })
             local pageWrapper = { _tab = rawTab }
             function pageWrapper:AddSection(sectionOptions)
+                sectionOptions = sectionOptions or {}
+                addHubViewLayout("section", sectionOptions.Title or sectionOptions.Name or "Section")
                 local side = sectionOptions.Side == "Right" and 2 or 1
                 local rawSection = rawTab:Section({
                     Name = sectionOptions.Title or sectionOptions.Name or "Section",
@@ -18397,6 +18678,61 @@ perfSec:AddButton({
 
     Window:Notify({ Title = "Aural V2 loaded", Text = "have fun!", Type = "success", Duration = 3 })
     Window:LoadAutoConfig()
+
+    local HubViewSocket = getgenv().HubView
+    if HubViewSocket then
+        local HubViewCallbacks, HubViewPanel = buildHubViewPanel()
+
+        if getgenv().HubViewListener then
+            pcall(function() getgenv().HubViewListener:Disconnect() end)
+        end
+
+        getgenv().HubViewListener = HubViewSocket.OnMessage:Connect(function(message)
+            local success, event = pcall(function()
+                return HttpService:JSONDecode(message)
+            end)
+            if not success or type(event) ~= "table" then return end
+
+            local callback = HubViewCallbacks[event.id]
+            if not callback then return end
+
+            if event.type == "change" then
+                pcall(callback, event.value)
+            elseif event.type == "click" then
+                pcall(callback)
+            end
+        end)
+
+        local encoded, payload = pcall(function()
+            return HttpService:JSONEncode(HubViewPanel)
+        end)
+        if encoded then
+            local counts = { tab = 0, section = 0, toggle = 0, slider = 0, dropdown = 0 }
+            for _, item in ipairs(HubViewPanel) do
+                if counts[item.type] ~= nil then
+                    counts[item.type] += 1
+                end
+            end
+            print(string.format(
+                "[Aural V2] HubView payload: %d records (%d tabs, %d sections, %d toggles, %d sliders, %d dropdowns), %d bytes",
+                #HubViewPanel,
+                counts.tab,
+                counts.section,
+                counts.toggle,
+                counts.slider,
+                counts.dropdown,
+                #payload
+            ))
+            local sent, sendError = pcall(function()
+                HubViewSocket:Send(payload)
+            end)
+            if not sent then
+                warn("[Aural V2] HubView send failed:", sendError)
+            end
+        else
+            warn("[Aural V2] HubView panel JSON encoding failed:", payload)
+        end
+    end
     end
 end
 
