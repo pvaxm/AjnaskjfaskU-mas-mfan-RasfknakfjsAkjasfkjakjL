@@ -17570,8 +17570,6 @@ end
     local function buildHubViewPanel()
         local callbacks, panel = {}, {}
         local pendingTab, pendingSection, sectionControls = nil, nil, {}
-        local acceptedControls = 0
-        local MAX_HUBVIEW_CONTROLS = 80
 
         local function flushSection()
             if not pendingSection or #sectionControls == 0 then
@@ -17586,31 +17584,15 @@ end
             end
 
             table.insert(panel, pendingSection)
+
             for _, control in ipairs(sectionControls) do
-                local data = {
-                    type = control.type,
-                    id = control.id,
-                    label = control.label
-                }
-
-                if control.type == "toggle" then
-                    data.value = control.value == true
-                elseif control.type == "slider" then
-                    data.min = control.min
-                    data.max = control.max
-                    data.step = control.step
-                    data.value = control.value
-                elseif control.type == "dropdown" then
-                    data.options = table.clone(control.options)
-                    data.value = control.value
+                local data = table.clone(control)
+                if data.callback then
+                    assert(data.id and not callbacks[data.id], "Missing or duplicate HubView control ID")
+                    callbacks[data.id] = data.callback
+                    data.callback = nil
                 end
-
-                if type(data.id) == "string" and data.id ~= ""
-                    and type(data.label) == "string" and data.label ~= "" then
-                    callbacks[data.id] = control.callback
-                    table.insert(panel, data)
-                    acceptedControls += 1
-                end
+                table.insert(panel, data)
             end
 
             pendingSection = nil
@@ -17618,54 +17600,29 @@ end
         end
 
         for _, control in ipairs(HubViewControls) do
-            if acceptedControls >= MAX_HUBVIEW_CONTROLS then
-                break
-            end
-
             if control.type == "tab" then
                 flushSection()
-                pendingTab = { type = "tab", label = tostring(control.label) }
+                pendingTab = {
+                    type = "tab",
+                    label = control.label
+                }
             elseif control.type == "section" then
                 flushSection()
-                pendingSection = { type = "section", label = tostring(control.label) }
-            elseif pendingSection and #sectionControls + acceptedControls < MAX_HUBVIEW_CONTROLS
-                and (control.type == "toggle" or control.type == "slider" or control.type == "dropdown") then
-                local valid = type(control.id) == "string" and control.id ~= ""
-                    and type(control.label) == "string" and control.label ~= ""
-
-                if control.type == "toggle" then
-                    valid = valid and type(control.value) == "boolean"
-                elseif control.type == "slider" then
-                    valid = valid and type(control.min) == "number"
-                        and type(control.max) == "number" and control.max > control.min
-                        and type(control.step) == "number" and control.step > 0
-                        and type(control.value) == "number"
-                        and control.value >= control.min and control.value <= control.max
-                elseif control.type == "dropdown" then
-                    valid = valid and type(control.options) == "table"
-                        and #control.options > 0 and type(control.value) == "string"
-                    if valid then
-                        local hasDefault = false
-                        for _, option in ipairs(control.options) do
-                            if type(option) ~= "string" or option == "" then
-                                valid = false
-                                break
-                            end
-                            if option == control.value then
-                                hasDefault = true
-                            end
-                        end
-                        valid = valid and hasDefault
-                    end
-                end
-
-                if valid then
-                    table.insert(sectionControls, control)
-                end
+                pendingSection = {
+                    type = "section",
+                    label = control.label
+                }
+            elseif pendingSection then
+                table.insert(sectionControls, control)
             end
         end
 
         flushSection()
+
+        while #panel > 100 do
+            table.remove(panel)
+        end
+
         return callbacks, panel
     end
 
