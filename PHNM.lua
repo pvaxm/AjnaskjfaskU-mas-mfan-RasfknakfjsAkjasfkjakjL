@@ -61,7 +61,7 @@ local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local VirtualInputManager = game:GetService("VirtualInputManager")
+local VirtualInputManager -- lazy-loaded, never on mobile
 
 local Player = Players.LocalPlayer
 local PlayerGui = Player:WaitForChild("PlayerGui")
@@ -850,20 +850,33 @@ local function pressH()
             return
         end
 
+        if isTouchOnly() then return end
+
+        if not VirtualInputManager then
+            pcall(function()
+                VirtualInputManager = game:GetService("VirtualInputManager")
+            end)
+        end
+        if not VirtualInputManager then return end
+
         if handSwitchButtonRef and handSwitchButtonRef.Parent then
             local abs = handSwitchButtonRef.AbsolutePosition
             local size = handSwitchButtonRef.AbsoluteSize
             local tapX = abs.X + size.X / 2
             local tapY = abs.Y + size.Y / 2
-            VirtualInputManager:SendTouchEvent(0, Vector2.new(tapX, tapY), true)
-            task.wait(0.05)
-            VirtualInputManager:SendTouchEvent(0, Vector2.new(tapX, tapY), false)
+            pcall(function()
+                VirtualInputManager:SendTouchEvent(0, Vector2.new(tapX, tapY), true)
+                task.wait(0.05)
+                VirtualInputManager:SendTouchEvent(0, Vector2.new(tapX, tapY), false)
+            end)
             return
         end
 
-        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.H, false, game)
-        task.wait(0.05)
-        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.H, false, game)
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.H, false, game)
+            task.wait(0.05)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.H, false, game)
+        end)
     end)
 end
 
