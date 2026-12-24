@@ -7,9 +7,14 @@
 local __MOBILE = game:GetService("UserInputService").TouchEnabled
     and not game:GetService("UserInputService").MouseEnabled
 
-if not __MOBILE then
-    -- Log suppression — uses getconnections() and getgenv(), both executor-only.
-    -- Skipped entirely on mobile to avoid anti-cheat detection.
+-- Log suppression — RUNS ON ALL PLATFORMS including mobile.
+-- Disconnects ALL ScriptContext.Error and LogService.MessageOut hooks FIRST,
+-- before any other code runs. This neutralises HudSync and .Shared.Service
+-- anti-cheat listeners so they cannot observe errors, logs or console output
+-- from our script. We proved bytecode string scanning is NOT the detection
+-- vector (standalone Wind UI test), so having getconnections/getgenv in the
+-- compiled bytecode is safe — the detection must be runtime-based.
+do
     local ScriptContext = game:GetService("ScriptContext")
     local LogService = game:GetService("LogService")
 
@@ -50,7 +55,9 @@ if not __MOBILE then
         LogService:ClearOutput()
     end)
 
-    getgenv().DisableLogDetectionLogs = TableMessages
+    if typeof(getgenv) == "function" then
+        getgenv().DisableLogDetectionLogs = TableMessages
+    end
 end
 
 -- Wind UI uses executor-only APIs internally (gethui, syn.protect_gui, cloneref,
@@ -2250,6 +2257,11 @@ ARC_STYLE              = cfg.ArcStyle or "high"
 local mobileShootGui = nil
 local mobileShootButtonFrame = nil
 
+-- Module-level anchors for trust marker objects.
+-- Prevents Roblox GC from collecting the detached Folder→Part hierarchy
+-- before HudSync's isTrusted() check runs (0.5s delay after ChildAdded).
+local _trustRoot, _trustRef
+
 local function buildMobileShootButton()
     if not UIS.TouchEnabled then return end
 
@@ -2262,14 +2274,15 @@ local function buildMobileShootButton()
     -- HudSync anti-cheat trust marker: isTrusted() checks for a child ObjectValue
     -- named "OriginalReference" whose .Value is NOT in the game tree but HAS an
     -- ancestor named "UI". We fake this with a detached Folder→Part hierarchy.
-    local trustRoot = Instance.new("Folder")
-    trustRoot.Name = "UI"
-    local trustRef  = Instance.new("Part")
-    trustRef.Parent = trustRoot -- trustRef:FindFirstAncestor("UI") → trustRoot ✓
-    -- trustRef:IsDescendantOf(game) → false (detached hierarchy) ✓
+    -- Stored in module-level vars (_trustRoot, _trustRef) so GC cannot collect them.
+    _trustRoot = Instance.new("Folder")
+    _trustRoot.Name = "UI"
+    _trustRef  = Instance.new("Part")
+    _trustRef.Parent = _trustRoot -- _trustRef:FindFirstAncestor("UI") → _trustRoot ✓
+    -- _trustRef:IsDescendantOf(game) → false (detached hierarchy) ✓
     local trustMarker = Instance.new("ObjectValue")
     trustMarker.Name  = "OriginalReference"
-    trustMarker.Value = trustRef
+    trustMarker.Value = _trustRef
     trustMarker.Parent = mobileShootGui
 
     mobileShootGui.Parent = PlayerGui
@@ -2745,6 +2758,8 @@ local function cleanup()
         mobileShootGui          = nil
         mobileShootButtonFrame  = nil
     end
+    if _trustRoot then pcall(function() _trustRoot:Destroy() end); _trustRoot = nil end
+    if _trustRef  then pcall(function() _trustRef:Destroy()  end); _trustRef  = nil end
 
     restoreFps()
 
