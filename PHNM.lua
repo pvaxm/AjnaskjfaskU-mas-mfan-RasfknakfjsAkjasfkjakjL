@@ -60,12 +60,11 @@ do
     end
 end
 
--- Wind UI uses executor-only APIs internally (gethui, syn.protect_gui, cloneref,
--- isfolder, makefolder, writefile, readfile, getcustomasset, gethwid).
+-- Blossom UI uses executor-only APIs internally (gethui, etc.).
 -- Loading it on mobile triggers "Banned: exploit detected" instantly.
-local WindUI
+local Blossom
 if not __MOBILE then
-    WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+    Blossom = loadstring(game:HttpGet("https://raw.githubusercontent.com/mmr1337/Blossom/refs/heads/main/Blossom.luau"))()
 end
 
 local Players = game:GetService("Players")
@@ -2326,7 +2325,7 @@ end
 
 task.defer(buildMobileShootButton)
 
-local OWN_GUI_NAMES = { "WindUI", "Phenom", "WindUI_ScreenGui" }
+local OWN_GUI_NAMES = { "AuralToggleGui", "BlossomGui", "Blossom" }
 
 local OWN_GUI_SET = {}
 for _, name in ipairs(OWN_GUI_NAMES) do OWN_GUI_SET[name] = true end
@@ -2404,241 +2403,201 @@ end)
 table.insert(connections, clickToShootConn)
 
 -- ════════════════════════════════════════════════════════════════
--- Wind UI — Christmas Edition (desktop only)
+-- Blossom UI (desktop only)
 -- ════════════════════════════════════════════════════════════════
--- Wind UI internally uses executor-only APIs (gethui, syn.protect_gui,
--- cloneref, isfolder, makefolder, writefile, readfile, getcustomasset,
--- gethwid). The entire UI section is skipped on mobile to prevent
+-- Blossom internally uses executor-only APIs (gethui, etc.).
+-- The entire UI section is skipped on mobile to prevent
 -- "Banned: exploit detected" kicks.
 local Window
+local ToggleScreenGui
 if not __MOBILE then
-local ICON_ASSET = "rbxassetid://85594717889924"
 
-WindUI:AddTheme({
-    Name                        = "Christmas",
-    Background                  = Color3.fromHex("#0d0404"),
-    Accent                      = Color3.fromHex("#1a0808"),
-    Dialog                      = Color3.fromHex("#1a0808"),
-    Outline                     = Color3.fromHex("#4a1a1a"),
-    Text                        = Color3.fromHex("#f0e6d4"),
-    Placeholder                 = Color3.fromHex("#7a6a5a"),
-    Button                      = Color3.fromHex("#c0392b"),
-    Icon                        = Color3.fromHex("#d4a640"),
-    Toggle                      = Color3.fromHex("#27ae60"),
-    Slider                      = Color3.fromHex("#d4a640"),
-    Checkbox                    = Color3.fromHex("#c0392b"),
-    Primary                     = Color3.fromHex("#d4a640"),
-    SliderIcon                  = Color3.fromHex("#b8963a"),
-    PanelBackground             = Color3.fromHex("#ffffff"),
-    PanelBackgroundTransparency = 0.93,
-    LabelBackground             = Color3.fromHex("#1a0808"),
-    LabelBackgroundTransparency = 0.80,
-    WindowTopbarTitle           = Color3.fromHex("#f5edd8"),
-    WindowTopbarAuthor          = Color3.fromHex("#d4a640"),
-    WindowTopbarIcon            = Color3.fromHex("#d4a640"),
-    WindowTopbarButtonIcon      = Color3.fromHex("#d4a640"),
-    WindowShadow                = Color3.fromHex("#0a0000"),
-})
+Window = Blossom.new({ Title = "Aural Hub", Script = "auralphenom.lua", Build = "basketball" })
+task.defer(function() pcall(function() Window.Watermark.Visible = false end) end)
 
-Window = WindUI:CreateWindow({
-    Title = "Phenom Hub",
-    Author = "Merry Christmas",
-    Icon = "gift",
-    Folder = "Phenom",
-    Size = UDim2.fromOffset(520, 420),
-    Transparent = true,
-    Theme = "Christmas",
-    ToggleKey = Enum.KeyCode.RightShift,
-    OpenButton = {
-        Title = "Phenom",
-        Image = ICON_ASSET,
-        Corner = "BottomLeft",
-    },
-})
+ToggleScreenGui = Instance.new("ScreenGui")
+ToggleScreenGui.Name = "AuralToggleGui"
+ToggleScreenGui.ResetOnSpawn = false
+ToggleScreenGui.DisplayOrder = 101
+ToggleScreenGui.IgnoreGuiInset = true
+ToggleScreenGui.Parent = (typeof(gethui) == "function" and gethui())
 
-local ShootTab    = Window:Tab({ Title = "Shoot",    Icon = "crosshair" })
-local MoveTab     = Window:Tab({ Title = "Movement", Icon = "zap"       })
-local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings"  })
+local ToggleButton = Instance.new("ImageButton")
+ToggleButton.Name = "ToggleButton"
+ToggleButton.Size = UDim2.fromOffset(55, 55)
+ToggleButton.Position = UDim2.new(0, 20, 0.5, -27)
+ToggleButton.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+ToggleButton.Image = "rbxassetid://85594717889924"
+ToggleButton.ScaleType = Enum.ScaleType.Fit
+ToggleButton.Parent = ToggleScreenGui
+
+local ToggleCorner = Instance.new("UICorner")
+ToggleCorner.CornerRadius = UDim.new(0, 12)
+ToggleCorner.Parent = ToggleButton
+
+local ToggleStroke = Instance.new("UIStroke")
+ToggleStroke.Thickness = 1.5
+ToggleStroke.Transparency = 0.2
+ToggleStroke.Parent = ToggleButton
+
+local DRAG_THRESHOLD = 8
+local activeInput, dragStart, startPosition, moved = nil, nil, nil, false
+
+local function updateToggleVisual()
+    local vis = false
+    pcall(function()
+        local mainGui = PlayerGui:FindFirstChild("BlossomGui") or PlayerGui:FindFirstChild("Blossom")
+        if mainGui then vis = mainGui.Enabled end
+    end)
+    ToggleButton.BackgroundColor3 = vis
+        and Color3.fromRGB(60, 60, 60) or Color3.fromRGB(35, 35, 35)
+end
+updateToggleVisual()
+
+task.spawn(function()
+    while ToggleScreenGui and ToggleScreenGui.Parent do
+        updateToggleVisual()
+        task.wait(0.2)
+    end
+end)
+
+ToggleButton.InputBegan:Connect(function(input)
+    if activeInput then return end
+    if input.UserInputType ~= Enum.UserInputType.Touch
+        and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    activeInput = input
+    moved = false
+    dragStart = input.Position
+    startPosition = ToggleButton.Position
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if input ~= activeInput then return end
+    local delta = input.Position - dragStart
+    if not moved and delta.Magnitude >= DRAG_THRESHOLD then moved = true end
+    if moved then
+        ToggleButton.Position = UDim2.new(
+            startPosition.X.Scale, startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
+        )
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input ~= activeInput then return end
+    activeInput = nil
+    if not moved then
+        pcall(function() Window:Toggle() end)
+        updateToggleVisual()
+    end
+end)
+
+table.insert(connections, PlayerGui.ChildRemoved:Connect(function(child)
+    if child and child.Name == "AuralToggleGui" then
+        ToggleScreenGui = nil
+    end
+end))
+
+local ShootTab    = Window:Tab({ Name = "Shoot",    Icon = "target" })
+local MoveTab     = Window:Tab({ Name = "Movement", Icon = "zap"    })
+local SettingsTab = Window:Tab({ Name = "Settings", Icon = "gear"   })
 
 -- ═══════════════ Shoot Tab ═══════════════
-local ShootSection  = ShootTab:Section({ Title = "Shot",   Opened = true })
-local TuningSection = ShootTab:Section({ Title = "Tuning", Opened = true })
+local ShootSection  = ShootTab:Section({ Name = "Shot",   Icon = "target",    Side = 1 })
+local ShootSection2 = ShootTab:Section({ Name = "Tuning", Icon = "sliders",   Side = 2 })
 
-local clickToShootToggleRef = nil
-local jumpShotToggleRef     = nil
+ShootSection:Toggle({ Name = "Max Power", Default = cfg.MaxPower, Callback = function(state)
+    MAX_POWER_ENABLED = state
+    cfg.MaxPower = state
+    if state then
+        local ball = getHeldBall()
+        if ball then syncMaxPowerToServer(ball) end
+    end
+end })
+ShootSection:Toggle({ Name = "Jump Shot", Default = cfg.JumpShot, Callback = function(state)
+    JUMP_SHOT_ENABLED = state
+    cfg.JumpShot = state
+    if not state then
+        jumpShotPending = false
+        jumpShotToken = jumpShotToken + 1
+    end
+end })
+ShootSection:Toggle({ Name = "Click to Shoot", Default = cfg.ClickToShoot, Callback = function(state)
+    CLICK_TO_SHOOT_ENABLED = state
+    cfg.ClickToShoot = state
+    applyGameClickShot()
+end })
 
-ShootSection:Toggle({
-    Title    = "Max Power",
-    Value    = cfg.MaxPower,
-    Callback = function(state)
-        MAX_POWER_ENABLED = state
-        cfg.MaxPower = state
-        if state then
-            local ball = getHeldBall()
-            if ball then syncMaxPowerToServer(ball) end
-        end
-        WindUI:Notify({ Title = "Max Power", Content = state and "Enabled" or "Disabled", Duration = 2 })
-    end,
-})
-
-jumpShotToggleRef = ShootSection:Toggle({
-    Title    = "Jump Shot",
-    Value    = cfg.JumpShot,
-    Callback = function(state)
-        JUMP_SHOT_ENABLED = state
-        cfg.JumpShot = state
-        if not state then
-            jumpShotPending = false
-            jumpShotToken   = jumpShotToken + 1
-        end
-        WindUI:Notify({ Title = "Jump Shot", Content = state and "Enabled" or "Disabled", Duration = 2 })
-    end,
-})
-
-clickToShootToggleRef = ShootSection:Toggle({
-    Title    = "Click to Shoot",
-    Value    = cfg.ClickToShoot,
-    Callback = function(state)
-        CLICK_TO_SHOOT_ENABLED = state
-        cfg.ClickToShoot = state
-        applyGameClickShot()
-        WindUI:Notify({ Title = "Click to Shoot", Content = state and "Enabled" or "Disabled", Duration = 2 })
-    end,
-})
-
-ShootSection:Keybind({
-    Title    = "Click to Shoot Key",
-    Desc     = "Press to toggle Click to Shoot",
-    Value    = "C",
-    Callback = function()
-        CLICK_TO_SHOOT_ENABLED = not CLICK_TO_SHOOT_ENABLED
-        cfg.ClickToShoot = CLICK_TO_SHOOT_ENABLED
-        applyGameClickShot()
-        if clickToShootToggleRef then
-            task.defer(function()
-                pcall(function() clickToShootToggleRef:Set(CLICK_TO_SHOOT_ENABLED) end)
-            end)
-        end
-        WindUI:Notify({ Title = "Click to Shoot", Content = CLICK_TO_SHOOT_ENABLED and "Enabled" or "Disabled", Duration = 2 })
-    end,
-})
-
-ShootSection:Keybind({
-    Title    = "Jump Shot Key",
-    Desc     = "Press to toggle Jump Shot",
-    Value    = "V",
-    Callback = function()
-        JUMP_SHOT_ENABLED = not JUMP_SHOT_ENABLED
-        cfg.JumpShot = JUMP_SHOT_ENABLED
-        if not JUMP_SHOT_ENABLED then
-            jumpShotPending = false
-            jumpShotToken   = jumpShotToken + 1
-        end
-        if jumpShotToggleRef then
-            task.defer(function()
-                pcall(function() jumpShotToggleRef:Set(JUMP_SHOT_ENABLED) end)
-            end)
-        end
-        WindUI:Notify({ Title = "Jump Shot", Content = JUMP_SHOT_ENABLED and "Enabled" or "Disabled", Duration = 2 })
-    end,
-})
-
-TuningSection:Dropdown({
-    Title    = "Arc Style",
-    Values   = { "High Arc", "Low Arc" },
-    Value    = (cfg.ArcStyle == "low") and "Low Arc" or "High Arc",
+ShootSection2:Dropdown({
+    Name     = "Arc Style",
+    Options  = { "High Arc", "Low Arc" },
+    Default  = (cfg.ArcStyle == "low") and "Low Arc" or "High Arc",
     Callback = function(value)
         ARC_STYLE    = (value == "Low Arc") and "low" or "high"
         cfg.ArcStyle = ARC_STYLE
     end,
 })
-
-TuningSection:Slider({
-    Title    = "Jump Shot Delay",
-    Value    = { Min = 0.05, Max = 1.5, Default = cfg.JumpShotDelay },
-    Step     = 0.01,
-    Callback = function(value)
-        JUMP_SHOT_DELAY   = value
-        cfg.JumpShotDelay = value
-    end,
-})
+ShootSection2:Slider({ Name = "Jump Shot Delay", Min = 0.05, Max = 1.5, Default = cfg.JumpShotDelay, Decimals = 2, Suffix = "s", Callback = function(value)
+    JUMP_SHOT_DELAY = value
+    cfg.JumpShotDelay = value
+end })
 
 -- ═══════════════ Movement Tab ═══════════════
-local BodySection  = MoveTab:Section({ Title = "Body",  Opened = true })
-local GuardSection = MoveTab:Section({ Title = "Guard", Opened = true })
-local RangeSection = MoveTab:Section({ Title = "Range", Opened = true })
+local BodySection    = MoveTab:Section({ Name = "Body",         Icon = "smile",     Side = 1 })
+local GuardSection   = MoveTab:Section({ Name = "Guard",        Icon = "shield",    Side = 2 })
+local RangeSection   = MoveTab:Section({ Name = "Range",        Icon = "crosshair", Side = 2 })
 
-BodySection:Toggle({
-    Title    = "Auto Body",
-    Value    = cfg.AutoBody,
-    Callback = function(state)
-        setAutoBody(state)
-        cfg.AutoBody = state
-        WindUI:Notify({ Title = "Auto Body", Content = state and "Enabled" or "Disabled", Duration = 2 })
-    end,
-})
-
-BodySection:Button({
-    Title    = "Manual Hand Switch",
-    Callback = function()
-        pressH()
-    end,
-})
-
--- Grab the hand-switch button ref for the auto-switch system
+BodySection:Toggle({ Name = "Auto Body", Default = cfg.AutoBody, Callback = function(state)
+    setAutoBody(state)
+    cfg.AutoBody = state
+end })
+local handSwitchBtn = BodySection:Button({ Name = "Manual Hand Switch", Callback = function()
+    pressH()
+end })
 task.defer(function()
-    task.delay(1.5, function()
-        local function searchIn(container)
-            if not container then return nil end
-            for _, gui in next, container:GetDescendants() do
-                if gui:IsA("TextButton") and gui.Text == "Manual Hand Switch" then
-                    return gui
+    if handSwitchBtn then
+        local frame = handSwitchBtn.Frame or handSwitchBtn
+        if typeof(frame) == "Instance" and frame:IsA("GuiObject") then
+            handSwitchButtonRef = frame
+        else
+            task.delay(1, function()
+                local function searchIn(container)
+                    if not container then return nil end
+                    for _, gui in next, container:GetDescendants() do
+                        if gui:IsA("TextButton") and gui.Text == "Manual Hand Switch" then
+                            return gui
+                        end
+                    end
+                    return nil
                 end
-            end
-            return nil
+                handSwitchButtonRef = searchIn(PlayerGui)
+                if not handSwitchButtonRef and typeof(gethui) == "function" then
+                    local okHui, hui = pcall(gethui)
+                    if okHui and hui then
+                        handSwitchButtonRef = searchIn(hui)
+                    end
+                end
+            end)
         end
-        handSwitchButtonRef = searchIn(PlayerGui)
-        if not handSwitchButtonRef and not __MOBILE and typeof(gethui) == "function" then
-            local okHui, hui = pcall(gethui)
-            if okHui and hui then
-                handSwitchButtonRef = searchIn(hui)
-            end
-        end
-    end)
+    end
 end)
 
-GuardSection:Toggle({
-    Title    = "Auto Guard",
-    Value    = cfg.AutoGuard,
-    Callback = function(state)
-        setAutoGuard(state)
-        cfg.AutoGuard = state
-        WindUI:Notify({ Title = "Auto Guard", Content = state and "Enabled" or "Disabled", Duration = 2 })
-    end,
-})
-
-RangeSection:Toggle({
-    Title    = "Range Indicator",
-    Value    = false,
-    Callback = function(state)
-        setRangeIndicator(state)
-        WindUI:Notify({ Title = "Range Indicator", Content = state and "Enabled" or "Disabled", Duration = 2 })
-    end,
-})
+GuardSection:Toggle({ Name = "Auto Guard", Default = cfg.AutoGuard, Callback = function(state)
+    setAutoGuard(state)
+    cfg.AutoGuard = state
+end })
+RangeSection:Toggle({ Name = "Range Indicator", Default = false, Callback = function(state)
+    setRangeIndicator(state)
+end })
 
 -- ═══════════════ Settings Tab ═══════════════
-local CfgSection = SettingsTab:Section({ Title = "Config",      Opened = true })
-local FpsSection = SettingsTab:Section({ Title = "Performance", Opened = true })
+local CfgSection = SettingsTab:Section({ Name = "Config",      Icon = "save", Side = 1 })
+local FpsSection = SettingsTab:Section({ Name = "Performance", Icon = "gear", Side = 2 })
 
-FpsSection:Toggle({
-    Title    = "FPS Booster",
-    Value    = cfg.FpsBooster,
-    Callback = function(state)
-        setFpsBoost(state)
-        cfg.FpsBooster = state
-        WindUI:Notify({ Title = "FPS Booster", Content = state and "Enabled" or "Disabled", Duration = 2 })
-    end,
-})
+FpsSection:Toggle({ Name = "FPS Booster", Default = cfg.FpsBooster, Callback = function(state)
+    setFpsBoost(state)
+    cfg.FpsBooster = state
+end })
 
 local function applyConfig(loaded)
     cfg = loaded
@@ -2655,13 +2614,45 @@ local function applyConfig(loaded)
     setFpsBoost(cfg.FpsBooster)
 end
 
-local cfgDropdown     = nil
+local cfgDropdown = nil
 local selectedCfgName = nil
+
+local function refreshDropdown()
+    if not cfgDropdown then return end
+    local names = getConfigNames()
+    if #names == 0 then names = { "(none)" } end
+    cfgDropdown:SetOptions(names)
+end
 
 local CFG_SLOTS = { "default", "slot2", "slot3", "slot4", "slot5" }
 selectedCfgName = "default"
 
-local function buildSlotList()
+cfgDropdown = CfgSection:Dropdown({
+    Name     = "Config Slot",
+    Options  = (function()
+        local seen   = {}
+        local merged = {}
+        for _, s in next, CFG_SLOTS do
+            seen[s] = true
+            table.insert(merged, s)
+        end
+        for _, n in next, getConfigNames() do
+            if not seen[n] then
+                seen[n] = true
+                table.insert(merged, n)
+            end
+        end
+        return #merged > 0 and merged or {"default"}
+    end)(),
+    Default  = "default",
+    Callback = function(value)
+        selectedCfgName = value
+    end,
+})
+
+CfgSection:Button({ Name = "Save to Slot", Callback = function()
+    local name = selectedCfgName or "default"
+    writeConfigByName(name, cfg)
     local seen   = {}
     local merged = {}
     for _, s in next, CFG_SLOTS do
@@ -2674,55 +2665,40 @@ local function buildSlotList()
             table.insert(merged, n)
         end
     end
-    return #merged > 0 and merged or { "default" }
-end
+    if #merged == 0 then merged = {"default"} end
+    cfgDropdown:SetOptions(merged)
+end })
 
-cfgDropdown = CfgSection:Dropdown({
-    Title    = "Config Slot",
-    Values   = buildSlotList(),
-    Value    = "default",
-    Callback = function(value)
-        selectedCfgName = value
-    end,
-})
+CfgSection:Button({ Name = "Load Slot", Callback = function()
+    local name = selectedCfgName
+    if not name then return end
+    local loaded = readConfigByName(name)
+    if not loaded then return end
+    applyConfig(loaded)
+end })
 
-CfgSection:Button({
-    Title    = "Save to Slot",
-    Callback = function()
-        local name = selectedCfgName or "default"
-        writeConfigByName(name, cfg)
-        if cfgDropdown then pcall(function() cfgDropdown:Refresh(buildSlotList()) end) end
-        WindUI:Notify({ Title = "Config", Content = "Saved to " .. name, Duration = 2 })
-    end,
-})
-
-CfgSection:Button({
-    Title    = "Load Slot",
-    Callback = function()
-        local name = selectedCfgName
-        if not name then return end
-        local loaded = readConfigByName(name)
-        if not loaded then
-            WindUI:Notify({ Title = "Config", Content = "Slot not found", Duration = 2 })
-            return
+CfgSection:Button({ Name = "Delete Slot", Callback = function()
+    local name = selectedCfgName
+    if not name or name == "default" then return end
+    deleteConfigByName(name)
+    selectedCfgName = "default"
+    local seen   = {}
+    local merged = {}
+    for _, s in next, CFG_SLOTS do
+        seen[s] = true
+        table.insert(merged, s)
+    end
+    for _, n in next, getConfigNames() do
+        if not seen[n] then
+            seen[n] = true
+            table.insert(merged, n)
         end
-        applyConfig(loaded)
-        WindUI:Notify({ Title = "Config", Content = "Loaded " .. name, Duration = 2 })
-    end,
-})
+    end
+    if #merged == 0 then merged = {"default"} end
+    cfgDropdown:SetOptions(merged)
+end })
 
-CfgSection:Button({
-    Title    = "Delete Slot",
-    Callback = function()
-        local name = selectedCfgName
-        if not name or name == "default" then return end
-        deleteConfigByName(name)
-        selectedCfgName = "default"
-        if cfgDropdown then pcall(function() cfgDropdown:Refresh(buildSlotList()) end) end
-        WindUI:Notify({ Title = "Config", Content = "Deleted " .. name, Duration = 2 })
-    end,
-})
-end -- if not __MOBILE (Wind UI section)
+end -- if not __MOBILE (Blossom UI section)
 
 -- ═══════════════ Deferred Init ═══════════════
 task.defer(function()
@@ -2749,8 +2725,13 @@ local function cleanup()
         connection:Disconnect()
     end
 
-    if Window then
+    if Blossom and Window then
         pcall(function() Window:Destroy() end)
+    end
+
+    if ToggleScreenGui then
+        pcall(function() ToggleScreenGui:Destroy() end)
+        ToggleScreenGui = nil
     end
 
     if mobileShootGui then
