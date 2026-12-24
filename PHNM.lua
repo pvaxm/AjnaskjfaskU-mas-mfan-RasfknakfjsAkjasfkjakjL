@@ -1,56 +1,57 @@
 --[[
 	WARNING: Heads up! This script has not been verified by ScriptBlox. Use at your own risk!
 ]]
-local ScriptContext = game:GetService("ScriptContext")
-local LogService = game:GetService("LogService")
+-- Mobile detection: set BEFORE anything executor-specific runs.
+-- On mobile (touch-only), every executor-only API is skipped entirely to avoid
+-- "Banned: exploit detected" anti-cheat kicks.
+local __MOBILE = game:GetService("UserInputService").TouchEnabled
+    and not game:GetService("UserInputService").MouseEnabled
 
-local TableMessages = {}
+if not __MOBILE then
+    -- Log suppression — uses getconnections() and getgenv(), both executor-only.
+    -- Skipped entirely on mobile to avoid anti-cheat detection.
+    local ScriptContext = game:GetService("ScriptContext")
+    local LogService = game:GetService("LogService")
 
-local function InsertTableMessage(msg: string)
-	table.insert(TableMessages, msg)
+    local TableMessages = {}
+
+    local function InsertTableMessage(msg: string)
+        table.insert(TableMessages, msg)
+    end
+
+    local function DisableSignalConnections(signal: RBXScriptSignal, label: string)
+        if typeof(getconnections) ~= "function" then
+            InsertTableMessage("getconnections is not available while disabling " .. tostring(label))
+            return
+        end
+
+        if typeof(signal) ~= "RBXScriptSignal" then
+            InsertTableMessage("signal arg passed to DisableSignalConnections wasn't an RBXScriptSignal")
+            return
+        end
+
+        local ok, err = pcall(function()
+            for _, conn in ipairs(getconnections(signal)) do
+                conn:Disable()
+                InsertTableMessage("disabling conn")
+            end
+        end)
+
+        if not ok then
+            InsertTableMessage("Disabling " .. tostring(label) .. " connections had a problem: " .. tostring(err))
+        end
+    end
+
+    DisableSignalConnections(ScriptContext.Error, "ScriptContext")
+    DisableSignalConnections(LogService.MessageOut, "LogService")
+
+    task.spawn(function()
+        task.wait(1)
+        LogService:ClearOutput()
+    end)
+
+    getgenv().DisableLogDetectionLogs = TableMessages
 end
-
-local function DisableSignalConnections(signal: RBXScriptSignal, label: string)
-	if typeof(getconnections) ~= "function" then
-		InsertTableMessage("getconnections is not available while disabling " .. tostring(label))
-		return
-	end
-
-	if typeof(signal) ~= "RBXScriptSignal" then
-		InsertTableMessage("signal arg passed to DisableSignalConnections wasn't an RBXScriptSignal")
-		return
-	end
-
-	local ok, err = pcall(function()
-		for _, conn in ipairs(getconnections(signal)) do
-			conn:Disable()
-            InsertTableMessage("disabling conn")
-		end
-	end)
-
-	if not ok then
-		InsertTableMessage("Disabling " .. tostring(label) .. " connections had a problem: " .. tostring(err))
-	end
-end
-
-DisableSignalConnections(ScriptContext.Error, "ScriptContext")
-DisableSignalConnections(LogService.MessageOut, "LogService")
-
-task.spawn(function()
-    task.wait(1)
-    LogService:ClearOutput() -- so they cant use GetLogHistory
-end)
-
-getgenv().DisableLogDetectionLogs = TableMessages
-
---[[
-    local tbl = getgenv().DisableLogDetectionLogs
-if type(tbl) == "table" then
-	for _, msg in ipairs(tbl) do
-		print(msg) -- can also make it setclipboard all your messages into your clipboard (with newlines)
-	end
-end
---]]
 
 local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 
@@ -63,11 +64,21 @@ local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualInputManager -- lazy-loaded, never on mobile
 
+-- Mobile-safe wrappers: avoids referencing executor-only APIs on mobile.
+local function safeWrap(fn)
+    if __MOBILE then return fn end
+    if typeof(newcclosure) ~= "function" then return fn end
+    local ok, wrapped = pcall(newcclosure, fn)
+    return ok and wrapped or fn
+end
+
 local Player = Players.LocalPlayer
 local PlayerGui = Player:WaitForChild("PlayerGui")
 
-if _G.__moscowCleanup then
-    pcall(_G.__moscowCleanup)
+if not __MOBILE then
+    if _G.__moscowCleanup then
+        pcall(_G.__moscowCleanup)
+    end
 end
 
 local running = true
@@ -355,7 +366,7 @@ task.spawn(function()
     end)
     if okD and details and details:IsA("RemoteFunction") then
         detailsRemote = details
-        details.OnClientInvoke = newcclosure(function()
+        details.OnClientInvoke = safeWrap(function()
             local character = Player.Character
             local hum = character and character:FindFirstChildOfClass("Humanoid")
             -- Dec 8 patch: server validates camelCase limb keys (RightLeg not "Right Leg")
@@ -693,7 +704,7 @@ local function onCharacter(character)
         local okD = pcall(function() details = ClientUtil.Get("details", 5) end)
         if okD and details and details:IsA("RemoteFunction") then
             detailsRemote = details
-            details.OnClientInvoke = newcclosure(function()
+            details.OnClientInvoke = safeWrap(function()
                 local char = Player.Character
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
                 -- Dec 8 patch: camelCase keys required; real Humanoid values required.
@@ -843,14 +854,15 @@ local handSwitchButtonRef = nil
 
 local function pressH()
     task.spawn(function()
+        -- Mobile bail-out FIRST — avoids even referencing executor globals
+        if isTouchOnly() then return end
+
         if keypress and keyrelease then
             keypress(0x48)
             task.wait(0.05)
             keyrelease(0x48)
             return
         end
-
-        if isTouchOnly() then return end
 
         if not VirtualInputManager then
             pcall(function()
@@ -2141,6 +2153,7 @@ local cfgDefaults = {
 }
 
 local function getConfigNames()
+    if __MOBILE then return {} end
     local raw
     local ok = pcall(function() raw = readfile(CFG_INDEX) end)
     if not ok or not raw or raw == "" then return {} end
@@ -2151,6 +2164,7 @@ local function getConfigNames()
 end
 
 local function saveConfigNames(names)
+    if __MOBILE then return end
     local encoded
     local ok = pcall(function() encoded = HttpService:JSONEncode(names) end)
     if ok and encoded then pcall(function() writefile(CFG_INDEX, encoded) end) end
@@ -2161,6 +2175,7 @@ local function cfgFileName(name)
 end
 
 local function readConfigByName(name)
+    if __MOBILE then return nil end
     local raw
     local ok = pcall(function() raw = readfile(cfgFileName(name)) end)
     if not ok or not raw or raw == "" then return nil end
@@ -2174,6 +2189,7 @@ local function readConfigByName(name)
 end
 
 local function writeConfigByName(name, data)
+    if __MOBILE then return end
     local encoded
     local ok = pcall(function() encoded = HttpService:JSONEncode(data) end)
     if ok and encoded then
@@ -2189,6 +2205,7 @@ local function writeConfigByName(name, data)
 end
 
 local function deleteConfigByName(name)
+    if __MOBILE then return end
     pcall(function() delfile(cfgFileName(name)) end)
     local names = getConfigNames()
     for i, n in next, names do
@@ -2222,7 +2239,7 @@ local function buildMobileShootButton()
     mobileShootGui.ResetOnSpawn = false
     mobileShootGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     mobileShootGui.IgnoreGuiInset = true
-    mobileShootGui.Parent = gethui()
+    mobileShootGui.Parent = PlayerGui -- PlayerGui instead of gethui() for mobile safety
 
     local btn = Instance.new("TextButton")
     btn.Name = "ShootBtn"
@@ -2278,7 +2295,7 @@ local function isOverOwnUi(x, y)
     end
 
     local containers = { PlayerGui }
-    if typeof(gethui) == "function" then
+    if not __MOBILE and typeof(gethui) == "function" then
         local okHui, hui = pcall(gethui)
         if okHui and typeof(hui) == "Instance" and hui ~= PlayerGui then
             table.insert(containers, hui)
@@ -2531,7 +2548,7 @@ task.defer(function()
             return nil
         end
         handSwitchButtonRef = searchIn(PlayerGui)
-        if not handSwitchButtonRef and typeof(gethui) == "function" then
+        if not handSwitchButtonRef and not __MOBILE and typeof(gethui) == "function" then
             local okHui, hui = pcall(gethui)
             if okHui and hui then
                 handSwitchButtonRef = searchIn(hui)
@@ -2717,11 +2734,15 @@ local function cleanup()
     NOCLIP_ENABLED = false
     FLY_ENABLED    = false
 
-    if _G.__moscowCleanup == cleanup then
-        _G.__moscowCleanup = nil
+    if not __MOBILE then
+        if _G.__moscowCleanup == cleanup then
+            _G.__moscowCleanup = nil
+        end
     end
 end
 
-_G.__moscowCleanup = cleanup
+if not __MOBILE then
+    _G.__moscowCleanup = cleanup
+end
 
 setFpsBoost(false)
