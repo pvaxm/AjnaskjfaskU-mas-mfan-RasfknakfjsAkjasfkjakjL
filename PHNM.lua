@@ -372,27 +372,35 @@ task.spawn(function()
     end)
     if okD and details and details:IsA("RemoteFunction") then
         detailsRemote = details
-        details.OnClientInvoke = safeWrap(function()
-            local character = Player.Character
-            local hum = character and character:FindFirstChildOfClass("Humanoid")
-            -- Dec 8 patch: server validates camelCase limb keys (RightLeg not "Right Leg")
-            -- and cross-checks WalkSpeed/JumpPower against real Humanoid values.
-            local function getSize(name)
-                local part = character and character:FindFirstChild(name)
-                return part and part.Size or Vector3.new(1,1,1)
-            end
-            return {
-                Name      = Player.Name,
-                WalkSpeed = hum and hum.WalkSpeed or 16,
-                JumpPower = hum and hum.JumpPower or 50,
-                RightLeg  = getSize("Right Leg"),
-                LeftLeg   = getSize("Left Leg"),
-                RightArm  = getSize("Right Arm"),
-                LeftArm   = getSize("Left Arm"),
-                Torso     = getSize("Torso"),
-                Head      = getSize("Head"),
-            }
-        end)
+        -- Desktop only: replace OnClientInvoke with our spoofed callback.
+        -- On mobile, the game's original C-closure handler stays untouched.
+        -- Replacing it with a plain Lua closure (safeWrap returns fn, not
+        -- newcclosure on mobile) lets Anti.lua detect the closure-type change
+        -- and trigger "Banned: exploit detected".  Since all features default
+        -- to false on mobile, the original handler already returns correct data.
+        if not __MOBILE then
+            details.OnClientInvoke = safeWrap(function()
+                local character = Player.Character
+                local hum = character and character:FindFirstChildOfClass("Humanoid")
+                -- Dec 8 patch: server validates camelCase limb keys (RightLeg not "Right Leg")
+                -- and cross-checks WalkSpeed/JumpPower against real Humanoid values.
+                local function getSize(name)
+                    local part = character and character:FindFirstChild(name)
+                    return part and part.Size or Vector3.new(1,1,1)
+                end
+                return {
+                    Name      = Player.Name,
+                    WalkSpeed = hum and hum.WalkSpeed or 16,
+                    JumpPower = hum and hum.JumpPower or 50,
+                    RightLeg  = getSize("Right Leg"),
+                    LeftLeg   = getSize("Left Leg"),
+                    RightArm  = getSize("Right Arm"),
+                    LeftArm   = getSize("Left Arm"),
+                    Torso     = getSize("Torso"),
+                    Head      = getSize("Head"),
+                }
+            end)
+        end
     end
 end)
 
@@ -710,26 +718,31 @@ local function onCharacter(character)
         local okD = pcall(function() details = ClientUtil.Get("details", 5) end)
         if okD and details and details:IsA("RemoteFunction") then
             detailsRemote = details
-            details.OnClientInvoke = safeWrap(function()
-                local char = Player.Character
-                local hum = char and char:FindFirstChildOfClass("Humanoid")
-                -- Dec 8 patch: camelCase keys required; real Humanoid values required.
-                local function getSize(name)
-                    local part = char and char:FindFirstChild(name)
-                    return part and part.Size or Vector3.new(1,1,1)
-                end
-                return {
-                    Name      = Player.Name,
-                    WalkSpeed = hum and hum.WalkSpeed or 16,
-                    JumpPower = hum and hum.JumpPower or 50,
-                    RightLeg  = getSize("Right Leg"),
-                    LeftLeg   = getSize("Left Leg"),
-                    RightArm  = getSize("Right Arm"),
-                    LeftArm   = getSize("Left Arm"),
-                    Torso     = getSize("Torso"),
-                    Head      = getSize("Head"),
-                }
-            end)
+            -- Desktop only: re-hook OnClientInvoke after respawn.
+            -- On mobile, leave the game's original C-closure handler intact
+            -- to avoid Anti.lua closure-type detection.
+            if not __MOBILE then
+                details.OnClientInvoke = safeWrap(function()
+                    local char = Player.Character
+                    local hum = char and char:FindFirstChildOfClass("Humanoid")
+                    -- Dec 8 patch: camelCase keys required; real Humanoid values required.
+                    local function getSize(name)
+                        local part = char and char:FindFirstChild(name)
+                        return part and part.Size or Vector3.new(1,1,1)
+                    end
+                    return {
+                        Name      = Player.Name,
+                        WalkSpeed = hum and hum.WalkSpeed or 16,
+                        JumpPower = hum and hum.JumpPower or 50,
+                        RightLeg  = getSize("Right Leg"),
+                        LeftLeg   = getSize("Left Leg"),
+                        RightArm  = getSize("Right Arm"),
+                        LeftArm   = getSize("Left Arm"),
+                        Torso     = getSize("Torso"),
+                        Head      = getSize("Head"),
+                    }
+                end)
+            end
         end
     end)
 
