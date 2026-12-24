@@ -2147,8 +2147,8 @@ end)
 table.insert(connections, stateConn)
 
 local HttpService   = game:GetService("HttpService")
-local CFG_INDEX     = "aural_hoopz_index.json"
-local CFG_PREFIX    = "aural_hoopz_"
+local CFG_INDEX     = "phnm_cfg_index.json"
+local CFG_PREFIX    = "phnm_cfg_"
 local CFG_SUFFIX    = ".json"
 local CFG_AUTOLOAD  = "default"
 
@@ -2258,7 +2258,21 @@ local function buildMobileShootButton()
     mobileShootGui.ResetOnSpawn = false
     mobileShootGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     mobileShootGui.IgnoreGuiInset = true
-    mobileShootGui.Parent = PlayerGui -- PlayerGui instead of gethui() for mobile safety
+
+    -- HudSync anti-cheat trust marker: isTrusted() checks for a child ObjectValue
+    -- named "OriginalReference" whose .Value is NOT in the game tree but HAS an
+    -- ancestor named "UI". We fake this with a detached Folder→Part hierarchy.
+    local trustRoot = Instance.new("Folder")
+    trustRoot.Name = "UI"
+    local trustRef  = Instance.new("Part")
+    trustRef.Parent = trustRoot -- trustRef:FindFirstAncestor("UI") → trustRoot ✓
+    -- trustRef:IsDescendantOf(game) → false (detached hierarchy) ✓
+    local trustMarker = Instance.new("ObjectValue")
+    trustMarker.Name  = "OriginalReference"
+    trustMarker.Value = trustRef
+    trustMarker.Parent = mobileShootGui
+
+    mobileShootGui.Parent = PlayerGui
 
     local btn = Instance.new("TextButton")
     btn.Name = "ShootBtn"
@@ -2299,7 +2313,7 @@ end
 
 task.defer(buildMobileShootButton)
 
-local OWN_GUI_NAMES = { "WindUI", "AuralPhenom", "WindUI_ScreenGui" }
+local OWN_GUI_NAMES = { "WindUI", "Phenom", "WindUI_ScreenGui" }
 
 local OWN_GUI_SET = {}
 for _, name in ipairs(OWN_GUI_NAMES) do OWN_GUI_SET[name] = true end
@@ -2414,16 +2428,16 @@ WindUI:AddTheme({
 })
 
 Window = WindUI:CreateWindow({
-    Title = "Aural Hub",
+    Title = "Phenom Hub",
     Author = "Merry Christmas",
     Icon = "gift",
-    Folder = "AuralPhenom",
+    Folder = "Phenom",
     Size = UDim2.fromOffset(520, 420),
     Transparent = true,
     Theme = "Christmas",
     ToggleKey = Enum.KeyCode.RightShift,
     OpenButton = {
-        Title = "Aural",
+        Title = "Phenom",
         Image = ICON_ASSET,
         Corner = "BottomLeft",
     },
