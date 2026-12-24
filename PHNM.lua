@@ -53,7 +53,13 @@ if not __MOBILE then
     getgenv().DisableLogDetectionLogs = TableMessages
 end
 
-local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+-- Wind UI uses executor-only APIs internally (gethui, syn.protect_gui, cloneref,
+-- isfolder, makefolder, writefile, readfile, getcustomasset, gethwid).
+-- Loading it on mobile triggers "Banned: exploit detected" instantly.
+local WindUI
+if not __MOBILE then
+    WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+end
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
@@ -2358,10 +2364,14 @@ end)
 table.insert(connections, clickToShootConn)
 
 -- ════════════════════════════════════════════════════════════════
--- Wind UI — Christmas Edition
+-- Wind UI — Christmas Edition (desktop only)
 -- ════════════════════════════════════════════════════════════════
--- To use your Christmas ribbon icon: upload the image to Roblox
--- as a decal, then paste the resulting rbxassetid below.
+-- Wind UI internally uses executor-only APIs (gethui, syn.protect_gui,
+-- cloneref, isfolder, makefolder, writefile, readfile, getcustomasset,
+-- gethwid). The entire UI section is skipped on mobile to prevent
+-- "Banned: exploit detected" kicks.
+local Window
+if not __MOBILE then
 local ICON_ASSET = "rbxassetid://85594717889924"
 
 WindUI:AddTheme({
@@ -2390,7 +2400,7 @@ WindUI:AddTheme({
     WindowShadow                = Color3.fromHex("#0a0000"),
 })
 
-local Window = WindUI:CreateWindow({
+Window = WindUI:CreateWindow({
     Title = "Aural Hub",
     Author = "Merry Christmas",
     Icon = "gift",
@@ -2672,6 +2682,7 @@ CfgSection:Button({
         WindUI:Notify({ Title = "Config", Content = "Deleted " .. name, Duration = 2 })
     end,
 })
+end -- if not __MOBILE (Wind UI section)
 
 -- ═══════════════ Deferred Init ═══════════════
 task.defer(function()
