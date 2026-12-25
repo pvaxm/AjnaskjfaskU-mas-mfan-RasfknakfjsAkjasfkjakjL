@@ -58,13 +58,8 @@ do
 end
 end -- if not __MOBILE (log suppression)
 
--- Wind UI uses executor-only APIs internally (gethui, syn.protect_gui, cloneref,
--- isfolder, makefolder, writefile, readfile, getcustomasset, gethwid).
--- Loading it on mobile triggers "Banned: exploit detected" instantly.
-local WindUI
-if not __MOBILE then
-    WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
-end
+-- Wind UI: confirmed safe on mobile (standalone test passed — no ban).
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
@@ -2229,7 +2224,7 @@ end
 
 task.defer(buildMobileShootButton)
 
-local OWN_GUI_NAMES = { "WindUI", "Phenom", "WindUI_ScreenGui" }
+local OWN_GUI_NAMES = { "WindUI", "Phenom", "WindUI_ScreenGui", "PhenomMobile" }
 
 local OWN_GUI_SET = {}
 for _, name in ipairs(OWN_GUI_NAMES) do OWN_GUI_SET[name] = true end
@@ -2307,14 +2302,10 @@ end)
 table.insert(connections, clickToShootConn)
 
 -- ════════════════════════════════════════════════════════════════
--- Wind UI — Christmas Edition (desktop only)
+-- Wind UI — Christmas Edition
 -- ════════════════════════════════════════════════════════════════
--- Wind UI internally uses executor-only APIs (gethui, syn.protect_gui,
--- cloneref, isfolder, makefolder, writefile, readfile, getcustomasset,
--- gethwid). The entire UI section is skipped on mobile to prevent
--- "Banned: exploit detected" kicks.
 local Window
-if not __MOBILE then
+do
 local ICON_ASSET = "rbxassetid://85594717889924"
 
 WindUI:AddTheme({
@@ -2404,7 +2395,7 @@ clickToShootToggleRef = ShootSection:Toggle({
     Callback = function(state)
         CLICK_TO_SHOOT_ENABLED = state
         cfg.ClickToShoot = state
-        applyGameClickShot()
+        if applyGameClickShot then applyGameClickShot() end
         WindUI:Notify({ Title = "Click to Shoot", Content = state and "Enabled" or "Disabled", Duration = 2 })
     end,
 })
@@ -2416,7 +2407,7 @@ ShootSection:Keybind({
     Callback = function()
         CLICK_TO_SHOOT_ENABLED = not CLICK_TO_SHOOT_ENABLED
         cfg.ClickToShoot = CLICK_TO_SHOOT_ENABLED
-        applyGameClickShot()
+        if applyGameClickShot then applyGameClickShot() end
         if clickToShootToggleRef then
             task.defer(function()
                 pcall(function() clickToShootToggleRef:Set(CLICK_TO_SHOOT_ENABLED) end)
@@ -2614,7 +2605,7 @@ CfgSection:Button({
         WindUI:Notify({ Title = "Config", Content = "Deleted " .. name, Duration = 2 })
     end,
 })
-end -- if not __MOBILE (Wind UI section)
+end -- do (Wind UI section)
 
 -- ═══════════════ Deferred Init ═══════════════
 -- All features start OFF — user toggles them on manually.
