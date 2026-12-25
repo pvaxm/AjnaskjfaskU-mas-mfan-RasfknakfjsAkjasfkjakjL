@@ -68,6 +68,7 @@ local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CAS = game:GetService("ContextActionService")
 local VirtualInputManager -- lazy-loaded, never on mobile
 
 -- safeWrap: desktop closure built separately so newcclosure global never
@@ -262,10 +263,14 @@ applyGameClickShot = function()
                 pcall(function() stillOn = conn.Enabled end)
                 if okDisable and stillOn ~= true then
                     local wrapper = UIS.InputBegan:Connect(function(input, processed)
-                        if CLICK_TO_SHOOT_ENABLED and running and isShotInput(input) then
+                        if running and isShotInput(input) then
                             local character = Player.Character
                             if character and character:FindFirstChild("Ball") then
-                                return
+                                -- R2 always goes through our handler; mouse only when CTS is on
+                                local isR2Input = input.KeyCode == Enum.KeyCode.ButtonR2
+                                if isR2Input or CLICK_TO_SHOOT_ENABLED then
+                                    return
+                                end
                             end
                         end
                         fn(input, processed)
@@ -320,11 +325,6 @@ local HAND_SWITCH_COOLDOWN = 0.3
 local HAND_SWITCH_DISTANCE_MARGIN = 0.5
 local INVERT_HAND_DETECTION = false
 local lastHandSwitch = 0
-
-local JUMP_SHOT_ENABLED = false
-local JUMP_SHOT_DELAY = 0.32
-local jumpShotPending = false
-local jumpShotToken = 0
 
 local SPEED_ENABLED = false
 local SPEED_VALUE = 30
@@ -580,8 +580,6 @@ local function onCharacter(character)
     -- Reset details hook on respawn since BallClient re-registers on each character load.
     restoreGameClickShot()
     lastHandSwitch = 0
-    jumpShotPending = false
-    jumpShotToken = jumpShotToken + 1
     setupAntiTravel()
 
     -- Re-register details hook after game's BallClient has had a moment to set up.
@@ -669,12 +667,12 @@ isOpponent = function(other)
     return other.Team ~= Player.Team
 end
 
-local function getNearestPlayer(root)
+local function getNearestPlayer(root, anyPlayer)
     local nearest = nil
     local shortest = math.huge
 
     for _, other in next, Players:GetPlayers() do
-        if other ~= Player and isOpponent(other) and other.Character then
+        if other ~= Player and (anyPlayer or isOpponent(other)) and other.Character then
             local otherRoot = other.Character:FindFirstChild("HumanoidRootPart")
             local otherHum = other.Character:FindFirstChildOfClass("Humanoid")
 
@@ -855,8 +853,8 @@ local function updateGuard(dt, root, hum)
         return true
     end
 
-    -- Follow nearest opponent player regardless of ball possession
-    local nearestRoot, nearestDist = getNearestPlayer(root)
+    -- Follow nearest player regardless of team or ball possession
+    local nearestRoot, nearestDist = getNearestPlayer(root, true)
 
     if not nearestRoot then
         guardPoint = nil
@@ -1812,7 +1810,7 @@ local function setRangeIndicator(enabled)
     updateRange()   -- attaches immediately
 end
 
-local function shootAtGoal()
+local function shootAtGoal(alignCamera)
     if cooldown or not running then return end
 
     local character = Player.Character
@@ -1911,9 +1909,8 @@ local function shootAtGoal()
 
     -- Rotate the character toward the goal and lock AutoRotate so the humanoid
     -- doesn't snap us away.  We send shotDirection as lookVector (matches what
-    -- the server expects) — the CFrame.lookAt is cosmetic + helps jump-shot
-    -- validation.  For jump shots, scheduleJumpShot already disabled AutoRotate
-    -- before the jump; for click-to-shoot, this is the first disable.
+    -- the server expects) — the CFrame.lookAt is cosmetic + ensures the sent
+    -- lookVector matches the character's facing direction.
     local hum = character and character:FindFirstChildOfClass("Humanoid")
     if hum then
         hum.AutoRotate = false
@@ -1925,6 +1922,26 @@ local function shootAtGoal()
     end
 
     local lookVector = shotDirection
+
+    -- Redirect camera toward shot direction so any native game handler that
+    -- fires alongside ours (CAS Sink doesn't block UIS.InputBegan) also sends
+    -- goal direction instead of camera direction.  Restore on the NEXT frame
+    -- via task.defer — the game's UIS.InputBegan handler fires AFTER the CAS
+    -- callback returns (same frame), so the redirect must persist until then.
+    local _alignCam = alignCamera and workspace.CurrentCamera or nil
+    if _alignCam then
+        local _origCamCF = _alignCam.CFrame
+        _alignCam.CFrame = CFrame.lookAt(
+            _origCamCF.Position,
+            _origCamCF.Position + shotDirection
+        )
+        -- Restore next frame — by then UIS.InputBegan has already fired
+        task.defer(function()
+            if _alignCam and _alignCam.Parent then
+                _alignCam.CFrame = _origCamCF
+            end
+        end)
+    end
 
     -- Mobile shot humanisation: add a tiny random delay (80–220ms) so the
     -- server doesn't see frame-perfect reaction-time shots from a touch device.
@@ -1944,9 +1961,7 @@ local function shootAtGoal()
 
     local success = fireShotRemote(ball, usedPower, shotDirection, lookVector)
 
-    -- Restore AutoRotate after a short delay.  Always restore to true —
-    -- scheduleJumpShot disables it early, so prevAutoRotate read here may
-    -- already be false; forcing true is the correct default state.
+    -- Restore AutoRotate after a short delay.
     task.delay(0.3, function()
         if hum and hum.Parent then hum.AutoRotate = true end
     end)
@@ -1962,113 +1977,6 @@ local function shootAtGoal()
     end)
 end
 
-local function scheduleJumpShot()
-    if not JUMP_SHOT_ENABLED then return end
-
-    -- Disable AutoRotate NOW — before we even start the delay — so the humanoid
-    -- can't snap body rotation when transitioning from Freefall to Running/Landed.
-    -- Without this, the state-change fires one frame of AutoRotate correction that
-    -- the server sees before our CFrame.lookAt in shootAtGoal, causing an "invalid
-    -- shot data" kick because CFrame.LookVector doesn't match the sent lookVector.
-    local character = Player.Character
-    local hum = character and character:FindFirstChildOfClass("Humanoid")
-    local prevAutoRotate = true
-    if hum then
-        prevAutoRotate = hum.AutoRotate
-        hum.AutoRotate = false
-    end
-
-    local function restoreAutoRotate()
-        -- shootAtGoal has its own AutoRotate handling and will restore after firing.
-        -- This is the cleanup path for when we bail without shooting.
-        task.delay(0.1, function()
-            if hum and hum.Parent then hum.AutoRotate = prevAutoRotate end
-        end)
-    end
-
-    jumpShotToken = jumpShotToken + 1
-    local token = jumpShotToken
-    jumpShotPending = true
-    task.delay(JUMP_SHOT_DELAY, function()
-        if not running or not JUMP_SHOT_ENABLED then restoreAutoRotate() return end
-        if token ~= jumpShotToken then restoreAutoRotate() return end
-        if not jumpShotPending then restoreAutoRotate() return end
-        jumpShotPending = false
-
-        -- Fire at the PEAK of the jump: monitor Y position each frame and shoot
-        -- the instant the character stops rising (currentY <= lastY).
-        local char2 = Player.Character
-        local root2 = char2 and char2:FindFirstChild("HumanoidRootPart")
-        if not root2 or not root2.Parent then restoreAutoRotate() return end
-
-        local lastY = root2.Position.Y
-        local fired = false
-        local peakConn
-
-        peakConn = RunService.Heartbeat:Connect(function()
-            if fired then return end
-            -- Guard: root destroyed mid-flight
-            if not root2 or not root2.Parent then
-                fired = true
-                if peakConn then pcall(function() peakConn:Disconnect() end) end
-                restoreAutoRotate()
-                return
-            end
-
-            local currentY = root2.Position.Y
-            if currentY <= lastY then
-                -- Y stopped increasing — at or past the apex. Fire now.
-                fired = true
-                if peakConn then pcall(function() peakConn:Disconnect() end) end
-                if running and JUMP_SHOT_ENABLED then
-                    shootAtGoal()
-                else
-                    restoreAutoRotate()
-                end
-            else
-                lastY = currentY
-            end
-        end)
-
-        -- Timeout: if peak isn't detected within 1s, fire anyway
-        task.delay(1.0, function()
-            if peakConn then pcall(function() peakConn:Disconnect() end) end
-            if not fired then
-                fired = true
-                if running and JUMP_SHOT_ENABLED then
-                    shootAtGoal()
-                else
-                    restoreAutoRotate()
-                end
-            end
-        end)
-    end)
-end
-
-local jumpConn = UIS.JumpRequest:Connect(function()
-    scheduleJumpShot()
-end)
-table.insert(connections, jumpConn)
-
-local lastJumpState = false
-local stateConn = RunService.Stepped:Connect(function()
-    local character = Player.Character
-    if not character then return end
-    local hum = character:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-    local root = character:FindFirstChild("HumanoidRootPart")
-    -- Trigger on Freefall state (not Jumping) so we're already airborne.
-    -- Also gate on upward velocity > 0 to catch the ascending phase before peak,
-    -- avoiding firing on the downward fall after a missed shot.
-    local inFreefall = hum:GetState() == Enum.HumanoidStateType.Freefall
-    local risingUp = root and root.AssemblyLinearVelocity.Y > 2
-    if inFreefall and risingUp and not jumpShotPending and not lastJumpState then
-        scheduleJumpShot()
-    end
-    lastJumpState = inFreefall and risingUp
-end)
-table.insert(connections, stateConn)
-
 local HttpService   = game:GetService("HttpService")
 local CFG_INDEX     = "phnm_cfg_index.json"
 local CFG_PREFIX    = "phnm_cfg_"
@@ -2077,8 +1985,6 @@ local CFG_AUTOLOAD  = "default"
 
 local cfgDefaults = {
     MaxPower       = false,
-    JumpShot       = false,
-    JumpShotDelay  = 0.32,
     AutoBody       = false,
     SpeedHack      = false,
     SpeedValue     = 30,
@@ -2091,6 +1997,10 @@ local cfgDefaults = {
     AntiTravel     = false,
     ClickToShoot   = false,
     ArcStyle       = "high",
+    MobileBtnCTS   = false,
+    MobileBtnAG    = true,
+    MobileBtnAB    = true,
+    MobileBtnMP    = false,
 }
 
 local function getConfigNames()
@@ -2163,10 +2073,8 @@ end)()
 
 -- Toggles always start OFF — user enables manually.
 MAX_POWER_ENABLED      = false
-JUMP_SHOT_ENABLED      = false
 CLICK_TO_SHOOT_ENABLED = false
 -- Non-toggle tuning values load from config.
-JUMP_SHOT_DELAY        = cfg.JumpShotDelay
 SPEED_VALUE            = cfg.SpeedValue
 JUMP_VALUE             = cfg.JumpValue
 FLY_SPEED              = cfg.FlySpeed
@@ -2174,6 +2082,22 @@ ARC_STYLE              = cfg.ArcStyle or "high"
 GUARD_PREDICTION       = cfg.GuardPrediction or 0
 local mobileShootGui = nil
 local mobileShootButtonFrame = nil
+
+-- Quick toggle HUD buttons (mobile) + toggle refs shared with quick toggles & controller
+local quickToggleBtns = {}
+local clickToShootToggleRef = nil
+local autoGuardToggleRef    = nil
+local autoBodyToggleRef     = nil
+local maxPowerToggleRef     = nil
+
+local function syncQuickToggle(name, state)
+    local btn = quickToggleBtns[name]
+    if not btn then return end
+    pcall(function()
+        btn.BackgroundColor3 = state and Color3.fromRGB(39, 174, 96) or Color3.fromRGB(50, 50, 50)
+        btn.BackgroundTransparency = state and 0.15 or 0.45
+    end)
+end
 
 -- Module-level anchors for trust marker objects.
 -- Prevents Roblox GC from collecting the detached Folder→Part hierarchy
@@ -2189,26 +2113,20 @@ local function buildMobileShootButton()
     mobileShootGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     mobileShootGui.IgnoreGuiInset = true
 
-    -- HudSync anti-cheat trust marker: isTrusted() checks for a child ObjectValue
-    -- named "OriginalReference" whose .Value is NOT in the game tree but HAS an
-    -- ancestor named "UI". We fake this with a detached Folder→Part hierarchy.
-    -- Stored in module-level vars (_trustRoot, _trustRef) so GC cannot collect them.
+    -- HudSync anti-cheat trust marker
     _trustRoot = Instance.new("Folder")
     _trustRoot.Name = "UI"
     _trustRef  = Instance.new("Part")
-    _trustRef.Parent = _trustRoot -- _trustRef:FindFirstAncestor("UI") → _trustRoot ✓
-    -- _trustRef:IsDescendantOf(game) → false (detached hierarchy) ✓
+    _trustRef.Parent = _trustRoot
     local trustMarker = Instance.new("ObjectValue")
     trustMarker.Name  = "OriginalReference"
     trustMarker.Value = _trustRef
     trustMarker.Parent = mobileShootGui
 
-    -- Small yield lets the trust marker hierarchy fully register before
-    -- HudSync's ChildAdded scanner inspects the new ScreenGui.
     task.wait()
-
     mobileShootGui.Parent = PlayerGui
 
+    -- ═══ Draggable Shoot Button ═══
     local btn = Instance.new("TextButton")
     btn.Name = "ShootBtn"
     btn.Size = UDim2.new(0, 80, 0, 80)
@@ -2223,13 +2141,49 @@ local function buildMobileShootButton()
     btn.AutoButtonColor = true
     btn.Parent = mobileShootGui
 
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(1, 0)
-    corner.Parent = btn
+    local shootCorner = Instance.new("UICorner")
+    shootCorner.CornerRadius = UDim.new(1, 0)
+    shootCorner.Parent = btn
 
     mobileShootButtonFrame = btn
 
+    -- Drag state
+    local shootDragInput   = nil
+    local shootDragging    = false
+    local shootDragStart   = nil
+    local shootBtnStart    = nil
+
+    btn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            shootDragInput = input
+            shootDragging  = false
+            shootDragStart = input.Position
+            shootBtnStart  = btn.Position
+        end
+    end)
+
+    btn.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+            shootDragInput = input
+        end
+    end)
+
+    local shootDragConn = UIS.InputChanged:Connect(function(input)
+        if input == shootDragInput and shootDragStart then
+            local delta = input.Position - shootDragStart
+            if delta.Magnitude > 10 then
+                shootDragging = true
+                btn.Position = UDim2.new(
+                    shootBtnStart.X.Scale, shootBtnStart.X.Offset + delta.X,
+                    shootBtnStart.Y.Scale, shootBtnStart.Y.Offset + delta.Y
+                )
+            end
+        end
+    end)
+    table.insert(connections, shootDragConn)
+
     btn.Activated:Connect(function()
+        if shootDragging then shootDragging = false return end
         if not running then return end
         local now = os.clock()
         if now - lastClickShot < 0.1 then return end
@@ -2238,17 +2192,183 @@ local function buildMobileShootButton()
         shootAtGoal()
     end)
 
+    -- ═══ Quick Toggle Bar (left side, draggable, config-driven) ═══
+    local toggleBar = Instance.new("Frame")
+    toggleBar.Name = "QuickToggles"
+    toggleBar.AutomaticSize = Enum.AutomaticSize.Y
+    toggleBar.Size = UDim2.new(0, 52, 0, 0)
+    toggleBar.Position = UDim2.new(0, 10, 0.5, -80)
+    toggleBar.BackgroundTransparency = 1
+    toggleBar.Parent = mobileShootGui
+
+    local layout = Instance.new("UIListLayout")
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Padding = UDim.new(0, 6)
+    layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    layout.Parent = toggleBar
+
+    -- Drag handle at top of toggle bar
+    local dragHandle = Instance.new("TextButton")
+    dragHandle.Name = "DragHandle"
+    dragHandle.Size = UDim2.new(0, 48, 0, 18)
+    dragHandle.LayoutOrder = 0
+    dragHandle.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
+    dragHandle.BackgroundTransparency = 0.4
+    dragHandle.Text = "⋮⋮"
+    dragHandle.TextSize = 10
+    dragHandle.Font = Enum.Font.GothamBold
+    dragHandle.TextColor3 = Color3.fromRGB(180, 180, 180)
+    dragHandle.AutoButtonColor = false
+    dragHandle.Parent = toggleBar
+
+    local dhCorner = Instance.new("UICorner")
+    dhCorner.CornerRadius = UDim.new(0, 8)
+    dhCorner.Parent = dragHandle
+
+    -- Drag state for toggle bar
+    local barDragInput   = nil
+    local barDragging    = false
+    local barDragStart   = nil
+    local barStart       = nil
+
+    dragHandle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            barDragInput = input
+            barDragging  = false
+            barDragStart = input.Position
+            barStart     = toggleBar.Position
+        end
+    end)
+
+    dragHandle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+            barDragInput = input
+        end
+    end)
+
+    local barDragConn = UIS.InputChanged:Connect(function(input)
+        if input == barDragInput and barDragStart then
+            local delta = input.Position - barDragStart
+            if delta.Magnitude > 8 then
+                barDragging = true
+                toggleBar.Position = UDim2.new(
+                    barStart.X.Scale, barStart.X.Offset + delta.X,
+                    barStart.Y.Scale, barStart.Y.Offset + delta.Y
+                )
+            end
+        end
+    end)
+    table.insert(connections, barDragConn)
+
+    -- Clear drag state on touch/mouse release so barDragging can't stay stuck
+    local barEndConn = UIS.InputEnded:Connect(function(input)
+        if input == barDragInput then
+            barDragStart = nil
+            barDragInput = nil
+            -- barDragging stays true only long enough for the Activated guard
+            -- to eat one tap (preventing accidental toggle during drag release).
+            -- Clear it after a short delay so it doesn't eat a later tap.
+            if barDragging then
+                task.delay(0.15, function() barDragging = false end)
+            end
+        end
+    end)
+    table.insert(connections, barEndConn)
+
+    -- All possible quick toggle definitions
+    local toggleDefs = {
+        { key = "CTS", label = "CTS", order = 1, cfgKey = "MobileBtnCTS" },
+        { key = "AG",  label = "AG",  order = 2, cfgKey = "MobileBtnAG"  },
+        { key = "AB",  label = "AB",  order = 3, cfgKey = "MobileBtnAB"  },
+        { key = "MP",  label = "MP",  order = 4, cfgKey = "MobileBtnMP"  },
+    }
+
+    for _, def in ipairs(toggleDefs) do
+        local visible = cfg[def.cfgKey]
+        if visible == nil then visible = (def.key == "AG" or def.key == "AB") end
+
+        local tbtn = Instance.new("TextButton")
+        tbtn.Name = "QT_" .. def.key
+        tbtn.Size = UDim2.new(0, 48, 0, 48)
+        tbtn.LayoutOrder = def.order
+        tbtn.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+        tbtn.BackgroundTransparency = 0.45
+        tbtn.Text = def.label
+        tbtn.TextScaled = true
+        tbtn.Font = Enum.Font.GothamBold
+        tbtn.TextColor3 = Color3.new(1, 1, 1)
+        tbtn.AutoButtonColor = true
+        tbtn.Visible = visible
+        tbtn.Parent = toggleBar
+
+        local tc = Instance.new("UICorner")
+        tc.CornerRadius = UDim.new(1, 0)
+        tc.Parent = tbtn
+
+        local pad = Instance.new("UIPadding")
+        pad.PaddingLeft   = UDim.new(0, 4)
+        pad.PaddingRight  = UDim.new(0, 4)
+        pad.PaddingTop    = UDim.new(0, 4)
+        pad.PaddingBottom = UDim.new(0, 4)
+        pad.Parent = tbtn
+
+        quickToggleBtns[def.key] = tbtn
+
+        -- No WindUI:Notify here — the :Set() triggers the Wind UI callback
+        -- which already notifies. This prevents double notifications.
+        tbtn.Activated:Connect(function()
+            if barDragging then barDragging = false return end
+            if def.key == "CTS" then
+                CLICK_TO_SHOOT_ENABLED = not CLICK_TO_SHOOT_ENABLED
+                cfg.ClickToShoot = CLICK_TO_SHOOT_ENABLED
+                if applyGameClickShot then applyGameClickShot() end
+                syncQuickToggle("CTS", CLICK_TO_SHOOT_ENABLED)
+                if clickToShootToggleRef then
+                    task.defer(function() pcall(function() clickToShootToggleRef:Set(CLICK_TO_SHOOT_ENABLED) end) end)
+                end
+            elseif def.key == "AG" then
+                local newState = not AUTO_GUARD_ENABLED
+                setAutoGuard(newState)
+                cfg.AutoGuard = newState
+                syncQuickToggle("AG", newState)
+                if autoGuardToggleRef then
+                    task.defer(function() pcall(function() autoGuardToggleRef:Set(newState) end) end)
+                end
+            elseif def.key == "AB" then
+                AUTO_BODY_ENABLED = not AUTO_BODY_ENABLED
+                setAutoBody(AUTO_BODY_ENABLED)
+                cfg.AutoBody = AUTO_BODY_ENABLED
+                syncQuickToggle("AB", AUTO_BODY_ENABLED)
+                if autoBodyToggleRef then
+                    task.defer(function() pcall(function() autoBodyToggleRef:Set(AUTO_BODY_ENABLED) end) end)
+                end
+            elseif def.key == "MP" then
+                MAX_POWER_ENABLED = not MAX_POWER_ENABLED
+                cfg.MaxPower = MAX_POWER_ENABLED
+                if MAX_POWER_ENABLED then
+                    local ball = getHeldBall()
+                    if ball then syncMaxPowerToServer(ball) end
+                end
+                syncQuickToggle("MP", MAX_POWER_ENABLED)
+                if maxPowerToggleRef then
+                    task.defer(function() pcall(function() maxPowerToggleRef:Set(MAX_POWER_ENABLED) end) end)
+                end
+            end
+        end)
+    end
+
     table.insert(connections, PlayerGui.ChildRemoved:Connect(function(child)
         if child == mobileShootGui then
             mobileShootGui = nil
             mobileShootButtonFrame = nil
+            quickToggleBtns = {}
         end
     end))
 end
 
 task.defer(buildMobileShootButton)
 
-local OWN_GUI_NAMES = { "WindUI", "Phenom", "WindUI_ScreenGui", "PhenomMobile" }
+local OWN_GUI_NAMES = { "WindUI", "Phenom", "WindUI_ScreenGui", "PhenomMobile", "MobileShootOverlay" }
 
 local OWN_GUI_SET = {}
 for _, name in ipairs(OWN_GUI_NAMES) do OWN_GUI_SET[name] = true end
@@ -2304,12 +2424,15 @@ local function isOverOwnUi(x, y)
 end
 
 local clickToShootConn = UIS.InputBegan:Connect(function(input, gameProcessed)
-    if not CLICK_TO_SHOOT_ENABLED then return end
     if not running then return end
     local isMouse = input.UserInputType == Enum.UserInputType.MouseButton1
-    local isR2 = input.KeyCode == Enum.KeyCode.ButtonR2
+    local isR2    = input.KeyCode == Enum.KeyCode.ButtonR2
     if not (isMouse or isR2) then return end
-    if isTouchOnly() then return end
+    -- On mobile, R2 is handled via ContextActionService (suppresses game's native handler)
+    if isR2 and __MOBILE then return end
+    -- R2 on desktop controller always shoots; mouse click requires CTS toggle
+    if isMouse and not CLICK_TO_SHOOT_ENABLED then return end
+    if isMouse and isTouchOnly() then return end
 
     if isMouse then
         if GuiService.MenuIsOpen or input.Position.Y < 0 then return end
@@ -2321,9 +2444,38 @@ local clickToShootConn = UIS.InputBegan:Connect(function(input, gameProcessed)
     lastClickShot = now
 
     if not getHeldBall() then return end
-    shootAtGoal()
+    shootAtGoal(isR2 or nil)
 end)
 table.insert(connections, clickToShootConn)
+
+-- Mobile controller: bind R2 via ContextActionService at high priority
+-- to suppress the game's native ShotClient handler (which requires
+-- aiming up to enter shooting stance). CAS is a standard Roblox API —
+-- safe on mobile, no executor APIs needed.
+if __MOBILE then
+    local CAS_ACTION = "PhenomControllerShoot"
+    CAS:BindActionAtPriority(CAS_ACTION, function(_, inputState)
+        if inputState ~= Enum.UserInputState.Begin then
+            return Enum.ContextActionResult.Pass
+        end
+        if not running then return Enum.ContextActionResult.Pass end
+        if not getHeldBall() then return Enum.ContextActionResult.Pass end
+
+        local now = os.clock()
+        if now - lastClickShot < 0.1 then return Enum.ContextActionResult.Sink end
+        lastClickShot = now
+
+        -- task.spawn so shootAtGoal's task.wait() doesn't yield this callback
+        -- (a yielded CAS callback never returns Sink, so the game's handler fires)
+        task.spawn(function() shootAtGoal(true) end)
+        return Enum.ContextActionResult.Sink
+    end, false, 10000, Enum.KeyCode.ButtonR2)
+
+    -- wrap unbind as a connection so cleanup handles it
+    table.insert(connections, {Disconnect = function()
+        pcall(function() CAS:UnbindAction(CAS_ACTION) end)
+    end})
+end
 
 -- ════════════════════════════════════════════════════════════════
 -- Wind UI — Christmas Edition
@@ -2374,18 +2526,16 @@ Window = WindUI:CreateWindow({
     },
 })
 
-local ShootTab    = Window:Tab({ Title = "Shoot",    Icon = "crosshair" })
-local MoveTab     = Window:Tab({ Title = "Movement", Icon = "zap"       })
-local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings"  })
+local ShootTab    = Window:Tab({ Title = "Shoot",    Icon = "crosshair"   })
+local MoveTab     = Window:Tab({ Title = "Movement", Icon = "zap"         })
+local MobileTab   = Window:Tab({ Title = "Mobile",   Icon = "smartphone"  })
+local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings"    })
 
 -- ═══════════════ Shoot Tab ═══════════════
 local ShootSection  = ShootTab:Section({ Title = "Shot",   Opened = true })
 local TuningSection = ShootTab:Section({ Title = "Tuning", Opened = true })
 
-local clickToShootToggleRef = nil
-local jumpShotToggleRef     = nil
-
-ShootSection:Toggle({
+maxPowerToggleRef = ShootSection:Toggle({
     Title    = "Max Power",
     Value    = false,
     Callback = function(state)
@@ -2395,21 +2545,8 @@ ShootSection:Toggle({
             local ball = getHeldBall()
             if ball then syncMaxPowerToServer(ball) end
         end
+        syncQuickToggle("MP", state)
         WindUI:Notify({ Title = "Max Power", Content = state and "Enabled" or "Disabled", Duration = 2 })
-    end,
-})
-
-jumpShotToggleRef = ShootSection:Toggle({
-    Title    = "Jump Shot",
-    Value    = false,
-    Callback = function(state)
-        JUMP_SHOT_ENABLED = state
-        cfg.JumpShot = state
-        if not state then
-            jumpShotPending = false
-            jumpShotToken   = jumpShotToken + 1
-        end
-        WindUI:Notify({ Title = "Jump Shot", Content = state and "Enabled" or "Disabled", Duration = 2 })
     end,
 })
 
@@ -2420,6 +2557,7 @@ clickToShootToggleRef = ShootSection:Toggle({
         CLICK_TO_SHOOT_ENABLED = state
         cfg.ClickToShoot = state
         if applyGameClickShot then applyGameClickShot() end
+        syncQuickToggle("CTS", state)
         WindUI:Notify({ Title = "Click to Shoot", Content = state and "Enabled" or "Disabled", Duration = 2 })
     end,
 })
@@ -2432,28 +2570,10 @@ ShootSection:Keybind({
         CLICK_TO_SHOOT_ENABLED = not CLICK_TO_SHOOT_ENABLED
         cfg.ClickToShoot = CLICK_TO_SHOOT_ENABLED
         if applyGameClickShot then applyGameClickShot() end
+        syncQuickToggle("CTS", CLICK_TO_SHOOT_ENABLED)
         if clickToShootToggleRef then
             task.defer(function()
                 pcall(function() clickToShootToggleRef:Set(CLICK_TO_SHOOT_ENABLED) end)
-            end)
-        end
-    end,
-})
-
-ShootSection:Keybind({
-    Title    = "Jump Shot Key",
-    Desc     = "Press to toggle Jump Shot",
-    Value    = "V",
-    Callback = function()
-        JUMP_SHOT_ENABLED = not JUMP_SHOT_ENABLED
-        cfg.JumpShot = JUMP_SHOT_ENABLED
-        if not JUMP_SHOT_ENABLED then
-            jumpShotPending = false
-            jumpShotToken   = jumpShotToken + 1
-        end
-        if jumpShotToggleRef then
-            task.defer(function()
-                pcall(function() jumpShotToggleRef:Set(JUMP_SHOT_ENABLED) end)
             end)
         end
     end,
@@ -2469,27 +2589,18 @@ TuningSection:Dropdown({
     end,
 })
 
-TuningSection:Slider({
-    Title    = "Jump Shot Delay",
-    Value    = { Min = 0.05, Max = 1.5, Default = cfg.JumpShotDelay },
-    Step     = 0.01,
-    Callback = function(value)
-        JUMP_SHOT_DELAY   = value
-        cfg.JumpShotDelay = value
-    end,
-})
-
 -- ═══════════════ Movement Tab ═══════════════
 local BodySection  = MoveTab:Section({ Title = "Body",  Opened = true })
 local GuardSection = MoveTab:Section({ Title = "Guard", Opened = true })
 local RangeSection = MoveTab:Section({ Title = "Range", Opened = true })
 
-BodySection:Toggle({
+autoBodyToggleRef = BodySection:Toggle({
     Title    = "Auto Body",
     Value    = false,
     Callback = function(state)
         setAutoBody(state)
         cfg.AutoBody = state
+        syncQuickToggle("AB", state)
         WindUI:Notify({ Title = "Auto Body", Content = state and "Enabled" or "Disabled", Duration = 2 })
     end,
 })
@@ -2523,13 +2634,13 @@ task.defer(function()
     end)
 end)
 
-local autoGuardToggleRef = nil
 autoGuardToggleRef = GuardSection:Toggle({
     Title    = "Auto Guard",
     Value    = false,
     Callback = function(state)
         setAutoGuard(state)
         cfg.AutoGuard = state
+        syncQuickToggle("AG", state)
         WindUI:Notify({ Title = "Auto Guard", Content = state and "Enabled" or "Disabled", Duration = 2 })
     end,
 })
@@ -2542,6 +2653,7 @@ GuardSection:Keybind({
         local newState = not AUTO_GUARD_ENABLED
         setAutoGuard(newState)
         cfg.AutoGuard = newState
+        syncQuickToggle("AG", newState)
         if autoGuardToggleRef then
             task.defer(function()
                 pcall(function() autoGuardToggleRef:Set(newState) end)
@@ -2569,16 +2681,43 @@ RangeSection:Toggle({
     end,
 })
 
+-- ═══════════════ Mobile Buttons Tab ═══════════════
+local MobileBtnSection = MobileTab:Section({ Title = "Quick Toggle Buttons", Opened = true })
+
+local mobileBtnDefs = {
+    { cfgKey = "MobileBtnCTS", label = "Click to Shoot (CTS)", qtKey = "CTS" },
+    { cfgKey = "MobileBtnAG",  label = "Auto Guard (AG)",      qtKey = "AG"  },
+    { cfgKey = "MobileBtnAB",  label = "Auto Body (AB)",       qtKey = "AB"  },
+    { cfgKey = "MobileBtnMP",  label = "Max Power (MP)",       qtKey = "MP"  },
+}
+
+for _, def in ipairs(mobileBtnDefs) do
+    local defaultVal = cfg[def.cfgKey]
+    if defaultVal == nil then
+        defaultVal = (def.qtKey == "AG" or def.qtKey == "AB")
+    end
+    MobileBtnSection:Toggle({
+        Title    = def.label,
+        Value    = defaultVal,
+        Callback = function(state)
+            cfg[def.cfgKey] = state
+            local btn = quickToggleBtns[def.qtKey]
+            if btn then
+                pcall(function() btn.Visible = state end)
+            end
+            WindUI:Notify({ Title = def.qtKey, Content = state and "Visible" or "Hidden", Duration = 1.5 })
+        end,
+    })
+end
+
 -- ═══════════════ Settings Tab ═══════════════
 local CfgSection = SettingsTab:Section({ Title = "Config",      Opened = true })
 local function applyConfig(loaded)
     cfg = loaded
     -- Toggles always load OFF — user enables manually.
     MAX_POWER_ENABLED      = false
-    JUMP_SHOT_ENABLED      = false
     CLICK_TO_SHOOT_ENABLED = false
     -- Non-toggle tuning values load from config.
-    JUMP_SHOT_DELAY        = cfg.JumpShotDelay
     SPEED_VALUE            = cfg.SpeedValue
     JUMP_VALUE             = cfg.JumpValue
     FLY_SPEED              = cfg.FlySpeed
@@ -2586,6 +2725,17 @@ local function applyConfig(loaded)
     GUARD_PREDICTION       = cfg.GuardPrediction or 0
     setAutoBody(false)
     setAutoGuard(false)
+    -- Restore mobile quick toggle button visibility from config
+    local mobileBtnMap = {
+        MobileBtnCTS = "CTS", MobileBtnAG = "AG",
+        MobileBtnAB  = "AB",  MobileBtnMP = "MP",
+    }
+    for cfgKey, qtKey in next, mobileBtnMap do
+        local visible = cfg[cfgKey]
+        if visible == nil then visible = (qtKey == "AG" or qtKey == "AB") end
+        local btn = quickToggleBtns[qtKey]
+        if btn then pcall(function() btn.Visible = visible end) end
+    end
 end
 
 local cfgDropdown     = nil
@@ -2657,6 +2807,49 @@ CfgSection:Button({
 })
 end -- do (Wind UI section)
 
+-- ═══════════════ Controller D-Pad Toggles ═══════════════
+do
+    local dpadMap = {
+        [Enum.KeyCode.DPadUp]    = { name = "CTS",  get = function() return CLICK_TO_SHOOT_ENABLED end,
+            set = function(s)
+                CLICK_TO_SHOOT_ENABLED = s; cfg.ClickToShoot = s
+                if applyGameClickShot then applyGameClickShot() end
+                syncQuickToggle("CTS", s)
+                if clickToShootToggleRef then task.defer(function() pcall(function() clickToShootToggleRef:Set(s) end) end) end
+            end },
+        [Enum.KeyCode.DPadDown]  = { name = "AG",   get = function() return AUTO_GUARD_ENABLED end,
+            set = function(s)
+                setAutoGuard(s); cfg.AutoGuard = s
+                syncQuickToggle("AG", s)
+                if autoGuardToggleRef then task.defer(function() pcall(function() autoGuardToggleRef:Set(s) end) end) end
+            end },
+        [Enum.KeyCode.DPadLeft]  = { name = "AB",   get = function() return AUTO_BODY_ENABLED end,
+            set = function(s)
+                setAutoBody(s); cfg.AutoBody = s
+                syncQuickToggle("AB", s)
+                if autoBodyToggleRef then task.defer(function() pcall(function() autoBodyToggleRef:Set(s) end) end) end
+            end },
+        [Enum.KeyCode.ButtonY]   = { name = "MP",   get = function() return MAX_POWER_ENABLED end,
+            set = function(s)
+                MAX_POWER_ENABLED = s; cfg.MaxPower = s
+                if s then local b = getHeldBall(); if b then syncMaxPowerToServer(b) end end
+                syncQuickToggle("MP", s)
+                if maxPowerToggleRef then task.defer(function() pcall(function() maxPowerToggleRef:Set(s) end) end) end
+            end },
+    }
+    -- No WindUI:Notify here — each set() calls toggleRef:Set() which
+    -- triggers the Wind UI callback's own notification. One notification only.
+    local controllerConn = UIS.InputBegan:Connect(function(input, gp)
+        if gp then return end
+        if not running then return end
+        local entry = dpadMap[input.KeyCode]
+        if not entry then return end
+        local newState = not entry.get()
+        entry.set(newState)
+    end)
+    table.insert(connections, controllerConn)
+end
+
 -- ═══════════════ Deferred Init ═══════════════
 -- All features start OFF — user toggles them on manually.
 
@@ -2674,6 +2867,7 @@ if __MOBILE then
             pcall(function() mobileShootGui:Destroy() end)
             mobileShootGui         = nil
             mobileShootButtonFrame = nil
+            quickToggleBtns        = {}
         end
         if _trustRoot then pcall(function() _trustRoot:Destroy() end); _trustRoot = nil end
         if _trustRef  then pcall(function() _trustRef:Destroy()  end); _trustRef  = nil end
