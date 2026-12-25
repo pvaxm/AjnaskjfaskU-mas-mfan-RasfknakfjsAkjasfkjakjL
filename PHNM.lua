@@ -1923,29 +1923,20 @@ local function shootAtGoal(alignCamera)
 
     local lookVector = shotDirection
 
-    -- Redirect camera toward shot direction so any native game handler that
-    -- fires alongside ours (CAS Sink doesn't block UIS.InputBegan) also sends
-    -- goal direction instead of camera direction.  Restore on the NEXT frame
-    -- via task.defer — the game's UIS.InputBegan handler fires AFTER the CAS
-    -- callback returns (same frame), so the redirect must persist until then.
-    local _alignCam = alignCamera and workspace.CurrentCamera or nil
-    if _alignCam then
-        local _origCamCF = _alignCam.CFrame
-        _alignCam.CFrame = CFrame.lookAt(
-            _origCamCF.Position,
-            _origCamCF.Position + shotDirection
-        )
-        -- Restore next frame — by then UIS.InputBegan has already fired
-        task.defer(function()
-            if _alignCam and _alignCam.Parent then
-                _alignCam.CFrame = _origCamCF
-            end
-        end)
-    end
+    -- Controller R2 path: no camera redirect needed.  Because we skip the
+    -- mobile delay for controller (alignCamera == true), fireShotRemote runs
+    -- synchronously inside task.spawn with no yield — our shot reaches the
+    -- server BEFORE the game's UIS.InputBegan handler even fires.  The game's
+    -- handler fires second but the ball is already in flight, so the server
+    -- rejects it.  Redirecting the camera caused a visible one-frame flick.
 
     -- Mobile shot humanisation: add a tiny random delay (80–220ms) so the
     -- server doesn't see frame-perfect reaction-time shots from a touch device.
-    if __MOBILE then
+    -- Skip the delay for controller R2 (alignCamera == true): button presses
+    -- don't need humanisation, and firing immediately means OUR fireShotRemote
+    -- reaches the server BEFORE the game's native UIS.InputBegan handler fires
+    -- its own shot — so ours wins the race and the game's is rejected (no ball).
+    if __MOBILE and not alignCamera then
         task.wait(0.08 + math.random() * 0.14)
         -- re-check state after delay (player might have dropped ball / died)
         if not running or cooldown == false then
