@@ -7,13 +7,10 @@
 local __MOBILE = game:GetService("UserInputService").TouchEnabled
     and not game:GetService("UserInputService").MouseEnabled
 
--- Log suppression — RUNS ON ALL PLATFORMS including mobile.
--- Disconnects ALL ScriptContext.Error and LogService.MessageOut hooks FIRST,
--- before any other code runs. This neutralises HudSync and .Shared.Service
--- anti-cheat listeners so they cannot observe errors, logs or console output
--- from our script. We proved bytecode string scanning is NOT the detection
--- vector (standalone Wind UI test), so having getconnections/getgenv in the
--- compiled bytecode is safe — the detection must be runtime-based.
+-- Log suppression — DESKTOP ONLY.
+-- Uses executor-only APIs (getconnections, getgenv) which trigger instant
+-- "Banned: exploit detected" on mobile. Skipped entirely on mobile.
+if not __MOBILE then
 do
     local ScriptContext = game:GetService("ScriptContext")
     local LogService = game:GetService("LogService")
@@ -59,12 +56,14 @@ do
         getgenv().DisableLogDetectionLogs = TableMessages
     end
 end
+end -- if not __MOBILE (log suppression)
 
--- Blossom UI uses executor-only APIs internally (gethui, etc.).
+-- Wind UI uses executor-only APIs internally (gethui, syn.protect_gui, cloneref,
+-- isfolder, makefolder, writefile, readfile, getcustomasset, gethwid).
 -- Loading it on mobile triggers "Banned: exploit detected" instantly.
-local Blossom
+local WindUI
 if not __MOBILE then
-    Blossom = loadstring(game:HttpGet("https://raw.githubusercontent.com/mmr1337/Blossom/refs/heads/main/Blossom.luau"))()
+    WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 end
 
 local Players = game:GetService("Players")
@@ -76,12 +75,17 @@ local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualInputManager -- lazy-loaded, never on mobile
 
--- Mobile-safe wrappers: avoids referencing executor-only APIs on mobile.
-local function safeWrap(fn)
-    if __MOBILE then return fn end
-    if typeof(newcclosure) ~= "function" then return fn end
-    local ok, wrapped = pcall(newcclosure, fn)
-    return ok and wrapped or fn
+-- safeWrap: desktop closure built separately so newcclosure global never
+-- appears in mobile-reachable bytecode.
+local safeWrap
+if __MOBILE then
+    safeWrap = function(fn) return fn end
+else
+    safeWrap = function(fn)
+        if typeof(newcclosure) ~= "function" then return fn end
+        local ok, wrapped = pcall(newcclosure, fn)
+        return ok and wrapped or fn
+    end
 end
 
 local Player = Players.LocalPlayer
@@ -206,12 +210,21 @@ local function restoreGameClickShot()
     clickShootNote = nil
 end
 
+-- isShotInput is used by the click-to-shoot connection (desktop only on mobile
+-- because the connection bails via isTouchOnly()), but its body is clean — no
+-- executor APIs — so it can stay global.
 local function isShotInput(input)
     return input.UserInputType == Enum.UserInputType.MouseButton1
         or input.KeyCode == Enum.KeyCode.ButtonR2
 end
 
-local function matchGameShootingFn(fn)
+-- matchGameShootingFn and applyGameClickShot are desktop-only: they use
+-- getconnections, debug.info, getfenv (all executor APIs). We define them
+-- inside the __MOBILE gate so their bytecode never exists on mobile.
+local matchGameShootingFn, applyGameClickShot
+if not __MOBILE then
+
+matchGameShootingFn = function(fn)
     local src
     pcall(function() src = debug.info(fn, "s") end)
     if type(src) == "string" and src:sub(-#GAME_SHOOT_SCRIPT_NAME) == GAME_SHOOT_SCRIPT_NAME then
@@ -225,7 +238,7 @@ local function matchGameShootingFn(fn)
     return false, src
 end
 
-local function applyGameClickShot()
+applyGameClickShot = function()
     if not (CLICK_TO_SHOOT_ENABLED and running) or isTouchOnly() then
         restoreGameClickShot()
         return
@@ -279,12 +292,15 @@ local function applyGameClickShot()
     end
 end
 
+-- Click-to-shoot polling loop — also desktop only.
 task.spawn(function()
     while running do
         applyGameClickShot()
         task.wait(0.5)
     end
 end)
+
+end -- if not __MOBILE (matchGameShootingFn + applyGameClickShot + loop)
 
 local MAX_FLIGHT_TIME = 2.5
 local MIN_FLIGHT_TIME = 0.025
@@ -563,145 +579,6 @@ local function markShotFired()
     lastFireAt = os.clock()
 end
 
-local FPS_BOOST_ENABLED = false
-local fpsSeen = setmetatable({}, { __mode = "k" })
-local fpsRestores = {}
-local fpsConnections = {}
-
-local function record(obj, prop, value)
-    local ok, old = pcall(function() return obj[prop] end)
-    if ok then
-        table.insert(fpsRestores, { obj = obj, prop = prop, value = old })
-    end
-    pcall(function() obj[prop] = value end)
-end
-
-local function stripInstance(obj)
-    if not FPS_BOOST_ENABLED then return end
-    if fpsSeen[obj] then return end
-
-    if obj:IsA("BasePart") then
-        local character = obj:FindFirstAncestorOfClass("Model")
-        if character and character:FindFirstChildOfClass("Humanoid") then
-            return
-        end
-    end
-
-    pcall(function()
-        if obj:IsA("BasePart") then
-            fpsSeen[obj] = true
-            record(obj, "CastShadow", false)
-            record(obj, "Reflectance", 0)
-            record(obj, "Material", Enum.Material.SmoothPlastic)
-        elseif obj:IsA("Decal") or obj:IsA("Texture") then
-            fpsSeen[obj] = true
-            record(obj, "Transparency", 1)
-        elseif obj:IsA("SurfaceAppearance") then
-            fpsSeen[obj] = true
-            record(obj, "ColorMap", "")
-        elseif obj:IsA("ParticleEmitter") then
-            fpsSeen[obj] = true
-            record(obj, "Enabled", false)
-        elseif obj:IsA("Trail") or obj:IsA("Beam") then
-            fpsSeen[obj] = true
-            record(obj, "Enabled", false)
-        elseif obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
-            fpsSeen[obj] = true
-            record(obj, "Enabled", false)
-        elseif obj:IsA("PostEffect") then
-            fpsSeen[obj] = true
-            record(obj, "Enabled", false)
-        elseif obj:IsA("Sky") or obj:IsA("Atmosphere") or obj:IsA("Clouds") then
-            fpsSeen[obj] = true
-            record(obj, "Parent", nil)
-        end
-    end)
-end
-
-local function killAnimations(character)
-    if not FPS_BOOST_ENABLED or not character then return end
-    for _, d in next, character:GetDescendants() do
-        if d:IsA("Animator") then
-            pcall(function() d:Destroy() end)
-        end
-    end
-end
-
-local function setQuality(level)
-    pcall(function()
-        settings().Rendering.QualityLevel = level
-    end)
-end
-
-local function applyFpsBoost()
-    if FPS_BOOST_ENABLED then return end
-    FPS_BOOST_ENABLED = true
-
-    record(Lighting, "GlobalShadows", false)
-    record(Lighting, "FogEnd", 1000000)
-    record(Lighting, "ShadowSoftness", 0)
-    record(Lighting, "EnvironmentDiffuseScale", 0)
-    record(Lighting, "EnvironmentSpecularScale", 0)
-    pcall(function() Lighting.Technology = Enum.Technology.Voxel end)
-    setQuality(Enum.QualityLevel.Level01)
-
-    pcall(function()
-        local terrain = Workspace:FindFirstChildOfClass("Terrain")
-        if terrain then
-            terrain.Decoration = false
-        end
-    end)
-
-    for _, obj in next, Workspace:GetDescendants() do
-        stripInstance(obj)
-    end
-    for _, obj in next, Lighting:GetDescendants() do
-        stripInstance(obj)
-    end
-
-    for _, other in next, Players:GetPlayers() do
-        if other ~= Player and other.Character then
-            killAnimations(other.Character)
-        end
-    end
-
-    table.insert(fpsConnections, Workspace.DescendantAdded:Connect(stripInstance))
-    table.insert(fpsConnections, Lighting.DescendantAdded:Connect(stripInstance))
-    table.insert(fpsConnections, Players.PlayerAdded:Connect(function(other)
-        other.CharacterAdded:Connect(killAnimations)
-    end))
-    table.insert(fpsConnections, Player.CharacterAdded:Connect(function(character)
-        killAnimations(character)
-    end))
-end
-
-local function restoreFps()
-    FPS_BOOST_ENABLED = false
-
-    for _, connection in next, fpsConnections do
-        pcall(function() connection:Disconnect() end)
-    end
-    fpsConnections = {}
-
-    for i = #fpsRestores, 1, -1 do
-        local entry = fpsRestores[i]
-        pcall(function() entry.obj[entry.prop] = entry.value end)
-        fpsRestores[i] = nil
-    end
-
-    fpsSeen = setmetatable({}, { __mode = "k" })
-    setQuality(Enum.QualityLevel.Automatic)
-end
-
-local function setFpsBoost(enabled)
-    if enabled == FPS_BOOST_ENABLED then return end
-
-    if enabled then
-        applyFpsBoost()
-    else
-        restoreFps()
-    end
-end
 
 local function onCharacter(character)
     -- motionRemote stays valid across respawns — ClientUtil provides the same remote.
@@ -877,11 +754,12 @@ end
 
 local handSwitchButtonRef = nil
 
-local function pressH()
-    task.spawn(function()
-        -- Mobile bail-out FIRST — avoids even referencing executor globals
-        if isTouchOnly() then return end
-
+-- pressH: desktop implementation is built in a separate closure so executor
+-- globals (keypress, keyrelease, VirtualInputManager) never appear in
+-- mobile-reachable bytecode.
+local _pressH_desktop
+if not __MOBILE then
+    _pressH_desktop = function()
         if keypress and keyrelease then
             keypress(0x48)
             task.wait(0.05)
@@ -914,7 +792,12 @@ local function pressH()
             task.wait(0.05)
             VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.H, false, game)
         end)
-    end)
+    end
+end
+
+local function pressH()
+    if __MOBILE then return end
+    task.spawn(_pressH_desktop)
 end
 
 local function trySwitchHand(defender)
@@ -2025,6 +1908,22 @@ local function shootAtGoal()
 
     local lookVector = shotDirection
 
+    -- Mobile shot humanisation: add a tiny random delay (80–220ms) so the
+    -- server doesn't see frame-perfect reaction-time shots from a touch device.
+    if __MOBILE then
+        task.wait(0.08 + math.random() * 0.14)
+        -- re-check state after delay (player might have dropped ball / died)
+        if not running or cooldown == false then
+            cooldown = false
+            return
+        end
+        local char2 = Player.Character
+        if not char2 or not char2:FindFirstChild("Ball") then
+            cooldown = false
+            return
+        end
+    end
+
     local success = fireShotRemote(ball, usedPower, shotDirection, lookVector)
 
     -- Restore AutoRotate after a short delay.  Always restore to true —
@@ -2172,7 +2071,6 @@ local cfgDefaults = {
     FlySpeed       = 40,
     AutoGuard      = false,
     AntiTravel     = false,
-    FpsBooster     = false,
     ClickToShoot   = false,
     ArcStyle       = "high",
 }
@@ -2245,13 +2143,15 @@ local cfg = readConfigByName(CFG_AUTOLOAD) or (function()
     return t
 end)()
 
-MAX_POWER_ENABLED      = cfg.MaxPower
-JUMP_SHOT_ENABLED      = cfg.JumpShot
+-- Toggles always start OFF — user enables manually.
+MAX_POWER_ENABLED      = false
+JUMP_SHOT_ENABLED      = false
+CLICK_TO_SHOOT_ENABLED = false
+-- Non-toggle tuning values load from config.
 JUMP_SHOT_DELAY        = cfg.JumpShotDelay
 SPEED_VALUE            = cfg.SpeedValue
 JUMP_VALUE             = cfg.JumpValue
 FLY_SPEED              = cfg.FlySpeed
-CLICK_TO_SHOOT_ENABLED = cfg.ClickToShoot
 ARC_STYLE              = cfg.ArcStyle or "high"
 local mobileShootGui = nil
 local mobileShootButtonFrame = nil
@@ -2283,6 +2183,10 @@ local function buildMobileShootButton()
     trustMarker.Name  = "OriginalReference"
     trustMarker.Value = _trustRef
     trustMarker.Parent = mobileShootGui
+
+    -- Small yield lets the trust marker hierarchy fully register before
+    -- HudSync's ChildAdded scanner inspects the new ScreenGui.
+    task.wait()
 
     mobileShootGui.Parent = PlayerGui
 
@@ -2325,7 +2229,7 @@ end
 
 task.defer(buildMobileShootButton)
 
-local OWN_GUI_NAMES = { "AuralToggleGui", "BlossomGui", "Blossom" }
+local OWN_GUI_NAMES = { "WindUI", "Phenom", "WindUI_ScreenGui" }
 
 local OWN_GUI_SET = {}
 for _, name in ipairs(OWN_GUI_NAMES) do OWN_GUI_SET[name] = true end
@@ -2403,317 +2307,317 @@ end)
 table.insert(connections, clickToShootConn)
 
 -- ════════════════════════════════════════════════════════════════
--- Blossom UI (desktop only)
+-- Wind UI — Christmas Edition (desktop only)
 -- ════════════════════════════════════════════════════════════════
--- Blossom internally uses executor-only APIs (gethui, etc.).
--- The entire UI section is skipped on mobile to prevent
+-- Wind UI internally uses executor-only APIs (gethui, syn.protect_gui,
+-- cloneref, isfolder, makefolder, writefile, readfile, getcustomasset,
+-- gethwid). The entire UI section is skipped on mobile to prevent
 -- "Banned: exploit detected" kicks.
 local Window
-local ToggleScreenGui
 if not __MOBILE then
+local ICON_ASSET = "rbxassetid://85594717889924"
 
-Window = Blossom.new({ Title = "Aural Hub", Script = "auralphenom.lua", Build = "basketball" })
-task.defer(function() pcall(function() Window.Watermark.Visible = false end) end)
+WindUI:AddTheme({
+    Name                        = "Christmas",
+    Background                  = Color3.fromHex("#0d0404"),
+    Accent                      = Color3.fromHex("#1a0808"),
+    Dialog                      = Color3.fromHex("#1a0808"),
+    Outline                     = Color3.fromHex("#4a1a1a"),
+    Text                        = Color3.fromHex("#f0e6d4"),
+    Placeholder                 = Color3.fromHex("#7a6a5a"),
+    Button                      = Color3.fromHex("#c0392b"),
+    Icon                        = Color3.fromHex("#d4a640"),
+    Toggle                      = Color3.fromHex("#27ae60"),
+    Slider                      = Color3.fromHex("#d4a640"),
+    Checkbox                    = Color3.fromHex("#c0392b"),
+    Primary                     = Color3.fromHex("#d4a640"),
+    SliderIcon                  = Color3.fromHex("#b8963a"),
+    PanelBackground             = Color3.fromHex("#ffffff"),
+    PanelBackgroundTransparency = 0.93,
+    LabelBackground             = Color3.fromHex("#1a0808"),
+    LabelBackgroundTransparency = 0.80,
+    WindowTopbarTitle           = Color3.fromHex("#f5edd8"),
+    WindowTopbarAuthor          = Color3.fromHex("#d4a640"),
+    WindowTopbarIcon            = Color3.fromHex("#d4a640"),
+    WindowTopbarButtonIcon      = Color3.fromHex("#d4a640"),
+    WindowShadow                = Color3.fromHex("#0a0000"),
+})
 
-ToggleScreenGui = Instance.new("ScreenGui")
-ToggleScreenGui.Name = "AuralToggleGui"
-ToggleScreenGui.ResetOnSpawn = false
-ToggleScreenGui.DisplayOrder = 101
-ToggleScreenGui.IgnoreGuiInset = true
-ToggleScreenGui.Parent = (typeof(gethui) == "function" and gethui())
+Window = WindUI:CreateWindow({
+    Title = "Phenom Hub",
+    Author = "Merry Christmas",
+    Icon = "gift",
+    Folder = "Phenom",
+    Size = UDim2.fromOffset(520, 420),
+    Transparent = true,
+    Theme = "Christmas",
+    ToggleKey = Enum.KeyCode.RightShift,
+    OpenButton = {
+        Title = "Phenom",
+        Image = ICON_ASSET,
+        Corner = "BottomLeft",
+    },
+})
 
-local ToggleButton = Instance.new("ImageButton")
-ToggleButton.Name = "ToggleButton"
-ToggleButton.Size = UDim2.fromOffset(55, 55)
-ToggleButton.Position = UDim2.new(0, 20, 0.5, -27)
-ToggleButton.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
-ToggleButton.Image = "rbxassetid://85594717889924"
-ToggleButton.ScaleType = Enum.ScaleType.Fit
-ToggleButton.Parent = ToggleScreenGui
-
-local ToggleCorner = Instance.new("UICorner")
-ToggleCorner.CornerRadius = UDim.new(0, 12)
-ToggleCorner.Parent = ToggleButton
-
-local ToggleStroke = Instance.new("UIStroke")
-ToggleStroke.Thickness = 1.5
-ToggleStroke.Transparency = 0.2
-ToggleStroke.Parent = ToggleButton
-
-local DRAG_THRESHOLD = 8
-local activeInput, dragStart, startPosition, moved = nil, nil, nil, false
-
-local function updateToggleVisual()
-    local vis = false
-    pcall(function()
-        local mainGui = PlayerGui:FindFirstChild("BlossomGui") or PlayerGui:FindFirstChild("Blossom")
-        if mainGui then vis = mainGui.Enabled end
-    end)
-    ToggleButton.BackgroundColor3 = vis
-        and Color3.fromRGB(60, 60, 60) or Color3.fromRGB(35, 35, 35)
-end
-updateToggleVisual()
-
-task.spawn(function()
-    while ToggleScreenGui and ToggleScreenGui.Parent do
-        updateToggleVisual()
-        task.wait(0.2)
-    end
-end)
-
-ToggleButton.InputBegan:Connect(function(input)
-    if activeInput then return end
-    if input.UserInputType ~= Enum.UserInputType.Touch
-        and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
-    activeInput = input
-    moved = false
-    dragStart = input.Position
-    startPosition = ToggleButton.Position
-end)
-
-UIS.InputChanged:Connect(function(input)
-    if input ~= activeInput then return end
-    local delta = input.Position - dragStart
-    if not moved and delta.Magnitude >= DRAG_THRESHOLD then moved = true end
-    if moved then
-        ToggleButton.Position = UDim2.new(
-            startPosition.X.Scale, startPosition.X.Offset + delta.X,
-            startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
-        )
-    end
-end)
-
-UIS.InputEnded:Connect(function(input)
-    if input ~= activeInput then return end
-    activeInput = nil
-    if not moved then
-        pcall(function() Window:Toggle() end)
-        updateToggleVisual()
-    end
-end)
-
-table.insert(connections, PlayerGui.ChildRemoved:Connect(function(child)
-    if child and child.Name == "AuralToggleGui" then
-        ToggleScreenGui = nil
-    end
-end))
-
-local ShootTab    = Window:Tab({ Name = "Shoot",    Icon = "target" })
-local MoveTab     = Window:Tab({ Name = "Movement", Icon = "zap"    })
-local SettingsTab = Window:Tab({ Name = "Settings", Icon = "gear"   })
+local ShootTab    = Window:Tab({ Title = "Shoot",    Icon = "crosshair" })
+local MoveTab     = Window:Tab({ Title = "Movement", Icon = "zap"       })
+local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings"  })
 
 -- ═══════════════ Shoot Tab ═══════════════
-local ShootSection  = ShootTab:Section({ Name = "Shot",   Icon = "target",    Side = 1 })
-local ShootSection2 = ShootTab:Section({ Name = "Tuning", Icon = "sliders",   Side = 2 })
+local ShootSection  = ShootTab:Section({ Title = "Shot",   Opened = true })
+local TuningSection = ShootTab:Section({ Title = "Tuning", Opened = true })
 
-ShootSection:Toggle({ Name = "Max Power", Default = cfg.MaxPower, Callback = function(state)
-    MAX_POWER_ENABLED = state
-    cfg.MaxPower = state
-    if state then
-        local ball = getHeldBall()
-        if ball then syncMaxPowerToServer(ball) end
-    end
-end })
-ShootSection:Toggle({ Name = "Jump Shot", Default = cfg.JumpShot, Callback = function(state)
-    JUMP_SHOT_ENABLED = state
-    cfg.JumpShot = state
-    if not state then
-        jumpShotPending = false
-        jumpShotToken = jumpShotToken + 1
-    end
-end })
-ShootSection:Toggle({ Name = "Click to Shoot", Default = cfg.ClickToShoot, Callback = function(state)
-    CLICK_TO_SHOOT_ENABLED = state
-    cfg.ClickToShoot = state
-    applyGameClickShot()
-end })
+local clickToShootToggleRef = nil
+local jumpShotToggleRef     = nil
 
-ShootSection2:Dropdown({
-    Name     = "Arc Style",
-    Options  = { "High Arc", "Low Arc" },
-    Default  = (cfg.ArcStyle == "low") and "Low Arc" or "High Arc",
+ShootSection:Toggle({
+    Title    = "Max Power",
+    Value    = false,
+    Callback = function(state)
+        MAX_POWER_ENABLED = state
+        cfg.MaxPower = state
+        if state then
+            local ball = getHeldBall()
+            if ball then syncMaxPowerToServer(ball) end
+        end
+        WindUI:Notify({ Title = "Max Power", Content = state and "Enabled" or "Disabled", Duration = 2 })
+    end,
+})
+
+jumpShotToggleRef = ShootSection:Toggle({
+    Title    = "Jump Shot",
+    Value    = false,
+    Callback = function(state)
+        JUMP_SHOT_ENABLED = state
+        cfg.JumpShot = state
+        if not state then
+            jumpShotPending = false
+            jumpShotToken   = jumpShotToken + 1
+        end
+        WindUI:Notify({ Title = "Jump Shot", Content = state and "Enabled" or "Disabled", Duration = 2 })
+    end,
+})
+
+clickToShootToggleRef = ShootSection:Toggle({
+    Title    = "Click to Shoot",
+    Value    = false,
+    Callback = function(state)
+        CLICK_TO_SHOOT_ENABLED = state
+        cfg.ClickToShoot = state
+        applyGameClickShot()
+        WindUI:Notify({ Title = "Click to Shoot", Content = state and "Enabled" or "Disabled", Duration = 2 })
+    end,
+})
+
+ShootSection:Keybind({
+    Title    = "Click to Shoot Key",
+    Desc     = "Press to toggle Click to Shoot",
+    Value    = "C",
+    Callback = function()
+        CLICK_TO_SHOOT_ENABLED = not CLICK_TO_SHOOT_ENABLED
+        cfg.ClickToShoot = CLICK_TO_SHOOT_ENABLED
+        applyGameClickShot()
+        if clickToShootToggleRef then
+            task.defer(function()
+                pcall(function() clickToShootToggleRef:Set(CLICK_TO_SHOOT_ENABLED) end)
+            end)
+        end
+        WindUI:Notify({ Title = "Click to Shoot", Content = CLICK_TO_SHOOT_ENABLED and "Enabled" or "Disabled", Duration = 2 })
+    end,
+})
+
+ShootSection:Keybind({
+    Title    = "Jump Shot Key",
+    Desc     = "Press to toggle Jump Shot",
+    Value    = "V",
+    Callback = function()
+        JUMP_SHOT_ENABLED = not JUMP_SHOT_ENABLED
+        cfg.JumpShot = JUMP_SHOT_ENABLED
+        if not JUMP_SHOT_ENABLED then
+            jumpShotPending = false
+            jumpShotToken   = jumpShotToken + 1
+        end
+        if jumpShotToggleRef then
+            task.defer(function()
+                pcall(function() jumpShotToggleRef:Set(JUMP_SHOT_ENABLED) end)
+            end)
+        end
+        WindUI:Notify({ Title = "Jump Shot", Content = JUMP_SHOT_ENABLED and "Enabled" or "Disabled", Duration = 2 })
+    end,
+})
+
+TuningSection:Dropdown({
+    Title    = "Arc Style",
+    Values   = { "High Arc", "Low Arc" },
+    Value    = (cfg.ArcStyle == "low") and "Low Arc" or "High Arc",
     Callback = function(value)
         ARC_STYLE    = (value == "Low Arc") and "low" or "high"
         cfg.ArcStyle = ARC_STYLE
     end,
 })
-ShootSection2:Slider({ Name = "Jump Shot Delay", Min = 0.05, Max = 1.5, Default = cfg.JumpShotDelay, Decimals = 2, Suffix = "s", Callback = function(value)
-    JUMP_SHOT_DELAY = value
-    cfg.JumpShotDelay = value
-end })
+
+TuningSection:Slider({
+    Title    = "Jump Shot Delay",
+    Value    = { Min = 0.05, Max = 1.5, Default = cfg.JumpShotDelay },
+    Step     = 0.01,
+    Callback = function(value)
+        JUMP_SHOT_DELAY   = value
+        cfg.JumpShotDelay = value
+    end,
+})
 
 -- ═══════════════ Movement Tab ═══════════════
-local BodySection    = MoveTab:Section({ Name = "Body",         Icon = "smile",     Side = 1 })
-local GuardSection   = MoveTab:Section({ Name = "Guard",        Icon = "shield",    Side = 2 })
-local RangeSection   = MoveTab:Section({ Name = "Range",        Icon = "crosshair", Side = 2 })
+local BodySection  = MoveTab:Section({ Title = "Body",  Opened = true })
+local GuardSection = MoveTab:Section({ Title = "Guard", Opened = true })
+local RangeSection = MoveTab:Section({ Title = "Range", Opened = true })
 
-BodySection:Toggle({ Name = "Auto Body", Default = cfg.AutoBody, Callback = function(state)
-    setAutoBody(state)
-    cfg.AutoBody = state
-end })
-local handSwitchBtn = BodySection:Button({ Name = "Manual Hand Switch", Callback = function()
-    pressH()
-end })
+BodySection:Toggle({
+    Title    = "Auto Body",
+    Value    = false,
+    Callback = function(state)
+        setAutoBody(state)
+        cfg.AutoBody = state
+        WindUI:Notify({ Title = "Auto Body", Content = state and "Enabled" or "Disabled", Duration = 2 })
+    end,
+})
+
+BodySection:Button({
+    Title    = "Manual Hand Switch",
+    Callback = function()
+        pressH()
+    end,
+})
+
+-- Grab the hand-switch button ref for the auto-switch system
 task.defer(function()
-    if handSwitchBtn then
-        local frame = handSwitchBtn.Frame or handSwitchBtn
-        if typeof(frame) == "Instance" and frame:IsA("GuiObject") then
-            handSwitchButtonRef = frame
-        else
-            task.delay(1, function()
-                local function searchIn(container)
-                    if not container then return nil end
-                    for _, gui in next, container:GetDescendants() do
-                        if gui:IsA("TextButton") and gui.Text == "Manual Hand Switch" then
-                            return gui
-                        end
-                    end
-                    return nil
+    task.delay(1.5, function()
+        local function searchIn(container)
+            if not container then return nil end
+            for _, gui in next, container:GetDescendants() do
+                if gui:IsA("TextButton") and gui.Text == "Manual Hand Switch" then
+                    return gui
                 end
-                handSwitchButtonRef = searchIn(PlayerGui)
-                if not handSwitchButtonRef and typeof(gethui) == "function" then
-                    local okHui, hui = pcall(gethui)
-                    if okHui and hui then
-                        handSwitchButtonRef = searchIn(hui)
-                    end
-                end
-            end)
+            end
+            return nil
         end
-    end
+        handSwitchButtonRef = searchIn(PlayerGui)
+        if not handSwitchButtonRef and not __MOBILE and typeof(gethui) == "function" then
+            local okHui, hui = pcall(gethui)
+            if okHui and hui then
+                handSwitchButtonRef = searchIn(hui)
+            end
+        end
+    end)
 end)
 
-GuardSection:Toggle({ Name = "Auto Guard", Default = cfg.AutoGuard, Callback = function(state)
-    setAutoGuard(state)
-    cfg.AutoGuard = state
-end })
-RangeSection:Toggle({ Name = "Range Indicator", Default = false, Callback = function(state)
-    setRangeIndicator(state)
-end })
+GuardSection:Toggle({
+    Title    = "Auto Guard",
+    Value    = false,
+    Callback = function(state)
+        setAutoGuard(state)
+        cfg.AutoGuard = state
+        WindUI:Notify({ Title = "Auto Guard", Content = state and "Enabled" or "Disabled", Duration = 2 })
+    end,
+})
+
+RangeSection:Toggle({
+    Title    = "Range Indicator",
+    Value    = false,
+    Callback = function(state)
+        setRangeIndicator(state)
+        WindUI:Notify({ Title = "Range Indicator", Content = state and "Enabled" or "Disabled", Duration = 2 })
+    end,
+})
 
 -- ═══════════════ Settings Tab ═══════════════
-local CfgSection = SettingsTab:Section({ Name = "Config",      Icon = "save", Side = 1 })
-local FpsSection = SettingsTab:Section({ Name = "Performance", Icon = "gear", Side = 2 })
-
-FpsSection:Toggle({ Name = "FPS Booster", Default = cfg.FpsBooster, Callback = function(state)
-    setFpsBoost(state)
-    cfg.FpsBooster = state
-end })
-
+local CfgSection = SettingsTab:Section({ Title = "Config",      Opened = true })
 local function applyConfig(loaded)
     cfg = loaded
-    MAX_POWER_ENABLED      = cfg.MaxPower
-    JUMP_SHOT_ENABLED      = cfg.JumpShot
+    -- Toggles always load OFF — user enables manually.
+    MAX_POWER_ENABLED      = false
+    JUMP_SHOT_ENABLED      = false
+    CLICK_TO_SHOOT_ENABLED = false
+    -- Non-toggle tuning values load from config.
     JUMP_SHOT_DELAY        = cfg.JumpShotDelay
     SPEED_VALUE            = cfg.SpeedValue
     JUMP_VALUE             = cfg.JumpValue
     FLY_SPEED              = cfg.FlySpeed
-    CLICK_TO_SHOOT_ENABLED = cfg.ClickToShoot
     ARC_STYLE              = cfg.ArcStyle or "high"
-    setAutoBody(cfg.AutoBody)
-    setAutoGuard(cfg.AutoGuard)
-    setFpsBoost(cfg.FpsBooster)
+    setAutoBody(false)
+    setAutoGuard(false)
 end
 
-local cfgDropdown = nil
+local cfgDropdown     = nil
 local selectedCfgName = nil
-
-local function refreshDropdown()
-    if not cfgDropdown then return end
-    local names = getConfigNames()
-    if #names == 0 then names = { "(none)" } end
-    cfgDropdown:SetOptions(names)
-end
 
 local CFG_SLOTS = { "default", "slot2", "slot3", "slot4", "slot5" }
 selectedCfgName = "default"
 
+local function buildSlotList()
+    local seen   = {}
+    local merged = {}
+    for _, s in next, CFG_SLOTS do
+        seen[s] = true
+        table.insert(merged, s)
+    end
+    for _, n in next, getConfigNames() do
+        if not seen[n] then
+            seen[n] = true
+            table.insert(merged, n)
+        end
+    end
+    return #merged > 0 and merged or { "default" }
+end
+
 cfgDropdown = CfgSection:Dropdown({
-    Name     = "Config Slot",
-    Options  = (function()
-        local seen   = {}
-        local merged = {}
-        for _, s in next, CFG_SLOTS do
-            seen[s] = true
-            table.insert(merged, s)
-        end
-        for _, n in next, getConfigNames() do
-            if not seen[n] then
-                seen[n] = true
-                table.insert(merged, n)
-            end
-        end
-        return #merged > 0 and merged or {"default"}
-    end)(),
-    Default  = "default",
+    Title    = "Config Slot",
+    Values   = buildSlotList(),
+    Value    = "default",
     Callback = function(value)
         selectedCfgName = value
     end,
 })
 
-CfgSection:Button({ Name = "Save to Slot", Callback = function()
-    local name = selectedCfgName or "default"
-    writeConfigByName(name, cfg)
-    local seen   = {}
-    local merged = {}
-    for _, s in next, CFG_SLOTS do
-        seen[s] = true
-        table.insert(merged, s)
-    end
-    for _, n in next, getConfigNames() do
-        if not seen[n] then
-            seen[n] = true
-            table.insert(merged, n)
+CfgSection:Button({
+    Title    = "Save to Slot",
+    Callback = function()
+        local name = selectedCfgName or "default"
+        writeConfigByName(name, cfg)
+        if cfgDropdown then pcall(function() cfgDropdown:Refresh(buildSlotList()) end) end
+        WindUI:Notify({ Title = "Config", Content = "Saved to " .. name, Duration = 2 })
+    end,
+})
+
+CfgSection:Button({
+    Title    = "Load Slot",
+    Callback = function()
+        local name = selectedCfgName
+        if not name then return end
+        local loaded = readConfigByName(name)
+        if not loaded then
+            WindUI:Notify({ Title = "Config", Content = "Slot not found", Duration = 2 })
+            return
         end
-    end
-    if #merged == 0 then merged = {"default"} end
-    cfgDropdown:SetOptions(merged)
-end })
+        applyConfig(loaded)
+        WindUI:Notify({ Title = "Config", Content = "Loaded " .. name, Duration = 2 })
+    end,
+})
 
-CfgSection:Button({ Name = "Load Slot", Callback = function()
-    local name = selectedCfgName
-    if not name then return end
-    local loaded = readConfigByName(name)
-    if not loaded then return end
-    applyConfig(loaded)
-end })
-
-CfgSection:Button({ Name = "Delete Slot", Callback = function()
-    local name = selectedCfgName
-    if not name or name == "default" then return end
-    deleteConfigByName(name)
-    selectedCfgName = "default"
-    local seen   = {}
-    local merged = {}
-    for _, s in next, CFG_SLOTS do
-        seen[s] = true
-        table.insert(merged, s)
-    end
-    for _, n in next, getConfigNames() do
-        if not seen[n] then
-            seen[n] = true
-            table.insert(merged, n)
-        end
-    end
-    if #merged == 0 then merged = {"default"} end
-    cfgDropdown:SetOptions(merged)
-end })
-
-end -- if not __MOBILE (Blossom UI section)
+CfgSection:Button({
+    Title    = "Delete Slot",
+    Callback = function()
+        local name = selectedCfgName
+        if not name or name == "default" then return end
+        deleteConfigByName(name)
+        selectedCfgName = "default"
+        if cfgDropdown then pcall(function() cfgDropdown:Refresh(buildSlotList()) end) end
+        WindUI:Notify({ Title = "Config", Content = "Deleted " .. name, Duration = 2 })
+    end,
+})
+end -- if not __MOBILE (Wind UI section)
 
 -- ═══════════════ Deferred Init ═══════════════
-task.defer(function()
-    if cfg.AutoBody    then setAutoBody(true)   end
-    if cfg.SpeedHack   then setSpeed(true)       end
-    if cfg.HighJump    then setJump(true)        end
-    if cfg.Noclip      then setNoclip(true)      end
-    if cfg.Fly         then setFly(true)         end
-    if cfg.AutoGuard   then setAutoGuard(true)   end
-    if cfg.FpsBooster  then setFpsBoost(true)    end
-    if cfg.AntiTravel  then
-        ANTI_TRAVEL_ENABLED = true
-        setupAntiTravel()
-    end
-end)
+-- All features start OFF — user toggles them on manually.
 
 -- ═══════════════ Cleanup ═══════════════
 local function cleanup()
@@ -2725,13 +2629,8 @@ local function cleanup()
         connection:Disconnect()
     end
 
-    if Blossom and Window then
+    if Window then
         pcall(function() Window:Destroy() end)
-    end
-
-    if ToggleScreenGui then
-        pcall(function() ToggleScreenGui:Destroy() end)
-        ToggleScreenGui = nil
     end
 
     if mobileShootGui then
@@ -2741,8 +2640,6 @@ local function cleanup()
     end
     if _trustRoot then pcall(function() _trustRoot:Destroy() end); _trustRoot = nil end
     if _trustRef  then pcall(function() _trustRef:Destroy()  end); _trustRef  = nil end
-
-    restoreFps()
 
     local character = Player.Character
     local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -2778,5 +2675,3 @@ end
 if not __MOBILE then
     _G.__moscowCleanup = cleanup
 end
-
-setFpsBoost(false)
