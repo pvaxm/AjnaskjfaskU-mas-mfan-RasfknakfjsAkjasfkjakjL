@@ -314,7 +314,7 @@ local GUARD_MAX_INTERCEPT = 12
 local GUARD_LEAD_TIME = 0.18
 local GUARD_SMOOTH = 18
 local GUARD_TURN_SPEED = 10
-local GUARD_WALK_SPEED = 26
+local GUARD_PREDICTION = 0
 local GUARD_JUMP_HEIGHT = 3
 local HAND_SWITCH_COOLDOWN = 0.3
 local HAND_SWITCH_DISTANCE_MARGIN = 0.5
@@ -841,6 +841,9 @@ local guardPoint = nil
 local savedWalkSpeed = nil
 local lastGuardMoveAt = 0
 local lastGuardTarget = nil
+local guardPrevPos = nil
+local guardPrevTime = 0
+local guardVelocity = Vector3.new(0, 0, 0)
 local getNearestGoal
 
 local function updateGuard(dt, root, hum)
@@ -866,16 +869,33 @@ local function updateGuard(dt, root, hum)
     local target = nearestRoot.Position
     local distance = nearestDist
 
-    guardPoint = target
-    hum.WalkSpeed = GUARD_WALK_SPEED
+    -- Velocity estimation for prediction
+    local now = os.clock()
+    if guardPrevPos and (now - guardPrevTime) > 0.01 then
+        local elapsed = now - guardPrevTime
+        local raw = (target - guardPrevPos) / elapsed
+        -- Smooth velocity to avoid jitter
+        guardVelocity = guardVelocity:Lerp(raw, math.min(1, elapsed * 8))
+    end
+    guardPrevPos = target
+    guardPrevTime = now
+
+    -- Apply prediction: move toward where the opponent will be
+    local moveTarget = target
+    if GUARD_PREDICTION > 0 and guardVelocity.Magnitude > 0.5 then
+        moveTarget = target + guardVelocity * GUARD_PREDICTION
+    end
+
+    guardPoint = moveTarget
+    hum.WalkSpeed = savedWalkSpeed or 16
     hum.AutoRotate = true
 
     if not lastGuardTarget
-        or (lastGuardTarget - target).Magnitude > 2
-        or os.clock() - lastGuardMoveAt >= 0.2 then
-        lastGuardTarget = target
-        lastGuardMoveAt = os.clock()
-        hum:MoveTo(target)
+        or (lastGuardTarget - moveTarget).Magnitude > 2
+        or now - lastGuardMoveAt >= 0.2 then
+        lastGuardTarget = moveTarget
+        lastGuardMoveAt = now
+        hum:MoveTo(moveTarget)
     end
 
     local yGap = nearestRoot.Position.Y - root.Position.Y
@@ -896,6 +916,9 @@ local function setAutoGuard(enabled)
 
     if enabled then
         if hum then savedWalkSpeed = hum.WalkSpeed end
+        guardPrevPos = nil
+        guardPrevTime = 0
+        guardVelocity = Vector3.new(0, 0, 0)
     else
         guardPoint = nil
         lastGuardTarget = nil
@@ -2148,6 +2171,7 @@ SPEED_VALUE            = cfg.SpeedValue
 JUMP_VALUE             = cfg.JumpValue
 FLY_SPEED              = cfg.FlySpeed
 ARC_STYLE              = cfg.ArcStyle or "high"
+GUARD_PREDICTION       = cfg.GuardPrediction or 0
 local mobileShootGui = nil
 local mobileShootButtonFrame = nil
 
@@ -2413,7 +2437,6 @@ ShootSection:Keybind({
                 pcall(function() clickToShootToggleRef:Set(CLICK_TO_SHOOT_ENABLED) end)
             end)
         end
-        WindUI:Notify({ Title = "Click to Shoot", Content = CLICK_TO_SHOOT_ENABLED and "Enabled" or "Disabled", Duration = 2 })
     end,
 })
 
@@ -2433,7 +2456,6 @@ ShootSection:Keybind({
                 pcall(function() jumpShotToggleRef:Set(JUMP_SHOT_ENABLED) end)
             end)
         end
-        WindUI:Notify({ Title = "Jump Shot", Content = JUMP_SHOT_ENABLED and "Enabled" or "Disabled", Duration = 2 })
     end,
 })
 
@@ -2501,13 +2523,40 @@ task.defer(function()
     end)
 end)
 
-GuardSection:Toggle({
+local autoGuardToggleRef = nil
+autoGuardToggleRef = GuardSection:Toggle({
     Title    = "Auto Guard",
     Value    = false,
     Callback = function(state)
         setAutoGuard(state)
         cfg.AutoGuard = state
         WindUI:Notify({ Title = "Auto Guard", Content = state and "Enabled" or "Disabled", Duration = 2 })
+    end,
+})
+
+GuardSection:Keybind({
+    Title    = "Auto Guard Key",
+    Desc     = "Press to toggle Auto Guard",
+    Value    = "B",
+    Callback = function()
+        local newState = not AUTO_GUARD_ENABLED
+        setAutoGuard(newState)
+        cfg.AutoGuard = newState
+        if autoGuardToggleRef then
+            task.defer(function()
+                pcall(function() autoGuardToggleRef:Set(newState) end)
+            end)
+        end
+    end,
+})
+
+GuardSection:Slider({
+    Title    = "Prediction",
+    Value    = { Min = 0, Max = 1, Default = cfg.GuardPrediction or 0 },
+    Step     = 0.05,
+    Callback = function(value)
+        GUARD_PREDICTION = value
+        cfg.GuardPrediction = value
     end,
 })
 
@@ -2534,6 +2583,7 @@ local function applyConfig(loaded)
     JUMP_VALUE             = cfg.JumpValue
     FLY_SPEED              = cfg.FlySpeed
     ARC_STYLE              = cfg.ArcStyle or "high"
+    GUARD_PREDICTION       = cfg.GuardPrediction or 0
     setAutoBody(false)
     setAutoGuard(false)
 end
@@ -2611,58 +2661,72 @@ end -- do (Wind UI section)
 -- All features start OFF — user toggles them on manually.
 
 -- ═══════════════ Cleanup ═══════════════
-local function cleanup()
-    if not running then return end
-    running = false
-    restoreGameClickShot()
-
-    for _, connection in next, connections do
-        connection:Disconnect()
+if __MOBILE then
+    -- lightweight mobile cleanup: UI + connections only, no movement resets
+    local function mobileCleanup()
+        if not running then return end
+        running = false
+        for _, connection in next, connections do
+            connection:Disconnect()
+        end
+        if Window then pcall(function() Window:Destroy() end) end
+        if mobileShootGui then
+            pcall(function() mobileShootGui:Destroy() end)
+            mobileShootGui         = nil
+            mobileShootButtonFrame = nil
+        end
+        if _trustRoot then pcall(function() _trustRoot:Destroy() end); _trustRoot = nil end
+        if _trustRef  then pcall(function() _trustRef:Destroy()  end); _trustRef  = nil end
     end
+else
+    local function cleanup()
+        if not running then return end
+        running = false
+        restoreGameClickShot()
 
-    if Window then
-        pcall(function() Window:Destroy() end)
-    end
+        for _, connection in next, connections do
+            connection:Disconnect()
+        end
 
-    if mobileShootGui then
-        pcall(function() mobileShootGui:Destroy() end)
-        mobileShootGui          = nil
-        mobileShootButtonFrame  = nil
-    end
-    if _trustRoot then pcall(function() _trustRoot:Destroy() end); _trustRoot = nil end
-    if _trustRef  then pcall(function() _trustRef:Destroy()  end); _trustRef  = nil end
+        if Window then
+            pcall(function() Window:Destroy() end)
+        end
 
-    local character = Player.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    local hum  = character and character:FindFirstChildOfClass("Humanoid")
-    if hum then
-        hum.AutoRotate = true
-        if savedWalkSpeed  then hum.WalkSpeed  = savedWalkSpeed  end
-        if savedJumpHeight then pcall(function() hum.JumpHeight = savedJumpHeight end) end
-        if savedJumpPower  then pcall(function() hum.JumpPower  = savedJumpPower  end) end
-    end
-    if NOCLIP_ENABLED and character then
-        for _, part in next, character:GetDescendants() do
-            if part:IsA("BasePart") then
-                pcall(function() part.CanCollide = true end)
+        if mobileShootGui then
+            pcall(function() mobileShootGui:Destroy() end)
+            mobileShootGui          = nil
+            mobileShootButtonFrame  = nil
+        end
+        if _trustRoot then pcall(function() _trustRoot:Destroy() end); _trustRoot = nil end
+        if _trustRef  then pcall(function() _trustRef:Destroy()  end); _trustRef  = nil end
+
+        local character = Player.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        local hum  = character and character:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum.AutoRotate = true
+            if savedWalkSpeed  then hum.WalkSpeed  = savedWalkSpeed  end
+            if savedJumpHeight then pcall(function() hum.JumpHeight = savedJumpHeight end) end
+            if savedJumpPower  then pcall(function() hum.JumpPower  = savedJumpPower  end) end
+        end
+        if NOCLIP_ENABLED and character then
+            for _, part in next, character:GetDescendants() do
+                if part:IsA("BasePart") then
+                    pcall(function() part.CanCollide = true end)
+                end
             end
         end
-    end
-    if root then
-        root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-    end
-    SPEED_ENABLED  = false
-    JUMP_ENABLED   = false
-    NOCLIP_ENABLED = false
-    FLY_ENABLED    = false
+        if root then
+            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        end
+        SPEED_ENABLED  = false
+        JUMP_ENABLED   = false
+        NOCLIP_ENABLED = false
+        FLY_ENABLED    = false
 
-    if not __MOBILE then
         if _G.__moscowCleanup == cleanup then
             _G.__moscowCleanup = nil
         end
     end
-end
-
-if not __MOBILE then
     _G.__moscowCleanup = cleanup
 end
