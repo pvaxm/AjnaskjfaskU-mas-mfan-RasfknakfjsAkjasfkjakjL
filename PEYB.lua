@@ -12239,7 +12239,7 @@ do
 		if GlideToggle then pcall(function() GlideToggle:Set(newVal) end) end
 		Aural.Dribbling.DribbleGlide = newVal
 	end })
-	Glide:AddSlider({ Title = "Glide Speed", Description = "Extra dribble speed", Min = 0, Max = 100, Default = Aural.Dribbling.GlideSpeed, Suffix = "%", Flag = "GlideSpeed", Callback = function(V) Aural.Dribbling.GlideSpeed = V end })
+	Glide:AddSlider({ Title = "Glide Speed", Description = "Extra dribble speed", Min = 0, Max = 50, Default = math.min(Aural.Dribbling.GlideSpeed, 50), Suffix = "%", Flag = "GlideSpeed", Callback = function(V) Aural.Dribbling.GlideSpeed = V end })
 
 -- // Shot Glide & Gather Glide  [Offense tab]
 do
@@ -12247,7 +12247,7 @@ do
 	GlideSection:AddToggle({ Title = "Shot Glide", Description = "Keeps momentum when shooting", Flag = "ShotGlide", Default = Aural.Shooting.ShotGlide, Callback = function(V)
 		Aural.Shooting.ShotGlide = V
 	end })
-	GlideSection:AddSlider({ Title = "Shot Glide Speed", Description = "Top glide speed", Min = 2, Max = 30, Default = Aural.Shooting.ShotGlideSpeed, Suffix = " studs/s", Flag = "ShotGlideSpeed", Callback = function(V)
+	GlideSection:AddSlider({ Title = "Shot Glide Speed", Description = "Top glide speed", Min = 2, Max = 20, Default = math.min(Aural.Shooting.ShotGlideSpeed, 20), Suffix = " studs/s", Flag = "ShotGlideSpeed", Callback = function(V)
 		Aural.Shooting.ShotGlideSpeed = V
 	end })
 	GlideSection:AddSlider({ Title = "Shot Glide Duration", Description = "Glide time in ms", Min = 50, Max = 500, Default = Aural.Shooting.ShotGlideTime, Suffix = " ms", Flag = "ShotGlideTime", Callback = function(V)
@@ -12259,7 +12259,7 @@ do
 	GlideSection:AddToggle({ Title = "Gather Glide", Description = "Keeps momentum when gathering", Flag = "GatherGlide", Default = Aural.Shooting.GatherGlide, Callback = function(V)
 		Aural.Shooting.GatherGlide = V
 	end })
-	GlideSection:AddSlider({ Title = "Gather Glide Speed", Description = "Top glide speed", Min = 2, Max = 30, Default = Aural.Shooting.GatherGlideSpeed, Suffix = " studs/s", Flag = "GatherGlideSpeed", Callback = function(V)
+	GlideSection:AddSlider({ Title = "Gather Glide Speed", Description = "Top glide speed", Min = 2, Max = 20, Default = math.min(Aural.Shooting.GatherGlideSpeed, 20), Suffix = " studs/s", Flag = "GatherGlideSpeed", Callback = function(V)
 		Aural.Shooting.GatherGlideSpeed = V
 	end })
 	GlideSection:AddSlider({ Title = "Gather Glide Duration", Description = "Glide time in ms", Min = 50, Max = 600, Default = Aural.Shooting.GatherGlideTime, Suffix = " ms", Flag = "GatherGlideTime", Callback = function(V)
@@ -12359,7 +12359,7 @@ do
 	Magnets:AddToggle({ Title = "Ball Magnets", Description = "Grabs loose balls near you", Flag = "BallMagnets", Default = Aural.Ball.Magnets, Callback = function(V) Aural.Ball.Magnets = V end })
 	Magnets:AddSlider({ Title = "Magnet Range", Description = "Distance to grab", Min = 3, Max = 40, Default = Aural.Ball.MagnetRange, Suffix = " studs", Flag = "MagnetRange", Callback = function(V) Aural.Ball.MagnetRange = V end })
 	Magnets:AddDropdown({ Title = "Magnet Mode", Description = "Pull or Teleport", Options = { "Pull", "Teleport" }, Default = Aural.Ball.MagnetMode, Flag = "MagnetMode", Callback = function(V) Aural.Ball.MagnetMode = V or "Pull" end })
-	Magnets:AddSlider({ Title = "Pull Speed", Description = "How fast the ball comes", Min = 10, Max = 60, Default = Aural.Ball.MagnetSpeed, Suffix = " studs/s", Flag = "MagnetSpeed", Callback = function(V) Aural.Ball.MagnetSpeed = V end })
+	Magnets:AddSlider({ Title = "Pull Speed", Description = "How fast the ball comes", Min = 10, Max = 18, Default = math.min(Aural.Ball.MagnetSpeed, 18), Suffix = " studs/s", Flag = "MagnetSpeed", Callback = function(V) Aural.Ball.MagnetSpeed = V end })
 	Magnets:AddToggle({ Title = "Ignore Shots", Description = "Leaves balls still in the air on a shot", Flag = "MagnetSkipShots", Default = Aural.Ball.SkipShots, Callback = function(V) Aural.Ball.SkipShots = V end })
 	Magnets:AddToggle({ Title = "Show Range", Description = "Draws the magnet range around you", Flag = "MagnetShowRange", Default = Aural.Ball.ShowRange, Callback = function(V) Aural.Ball.ShowRange = V end })
 end
@@ -12377,14 +12377,14 @@ do
 		if SpeedToggle then pcall(function() SpeedToggle:Set(newVal) end) end
 		Aural.Player.SpeedBoost = newVal
 	end })
-	Movement:AddSlider({ Title = "Speed", Description = "Normal 14, sprint 17.35", Min = 14, Max = 30, Default = Aural.Player.Speed, Step = 0.5, Decimals = 1, Flag = "Speed", Callback = function(V) Aural.Player.Speed = V end })
+	Movement:AddSlider({ Title = "Speed", Description = "Normal 14, sprint 17.35", Min = 14, Max = 18, Default = math.min(Aural.Player.Speed, 18), Step = 0.5, Decimals = 1, Flag = "Speed", Callback = function(V) Aural.Player.Speed = V end })
 	local CFrameToggle = Movement:AddToggle({ Title = "CFrame Speed", Description = "Extra push while moving", Flag = "CframeSpeed", Default = Aural.Player.CframeSpeed, Callback = function(V) Aural.Player.CframeSpeed = V end })
 	Movement:AddKeybind({ Title = "CFrame Speed Keybind", Flag = "CframeSpeedKey", Callback = function()
 		local newVal = CFrameToggle and not CFrameToggle:Get() or not Aural.Player.CframeSpeed
 		if CFrameToggle then pcall(function() CFrameToggle:Set(newVal) end) end
 		Aural.Player.CframeSpeed = newVal
 	end })
-	Movement:AddSlider({ Title = "CFrame Amount", Description = "Extra push per frame", Min = 1, Max = 30, Default = Aural.Player.CframeSpeedValue, Step = 0.5, Decimals = 1, Flag = "CframeSpeedValue", Callback = function(V) Aural.Player.CframeSpeedValue = V end })
+	Movement:AddSlider({ Title = "CFrame Amount", Description = "Extra push per frame", Min = 1, Max = 5, Default = math.min(Aural.Player.CframeSpeedValue, 5), Step = 0.5, Decimals = 1, Flag = "CframeSpeedValue", Callback = function(V) Aural.Player.CframeSpeedValue = V end })
 	Movement:AddToggle({ Title = "Auto Sprint", Description = "Always sprints", Flag = "AutoSprint", Default = Aural.Player.AutoSprint, Callback = function(V) Aural.Player.AutoSprint = V end })
 	Movement:AddToggle({ Title = "No Stun", Description = "No stumbles or ankle breaks", Flag = "NoStun", Default = Aural.Player.NoStun, Callback = function(V) Aural.Player.NoStun = V end })
 	Movement:AddToggle({ Title = "Infinite Stamina", Description = "Never run out of stamina", Flag = "InfiniteStamina", Default = Aural.Player.InfiniteStamina, Callback = function(V) Aural.Player.InfiniteStamina = V end })
@@ -14558,7 +14558,8 @@ task.spawn(function()
 						end
 						if Best and BestDistance > 2.5 then
 							local Toward = Flat(Best.Root.Position - Proxy.Position).Unit
-							Proxy.CFrame = CFrame.new(Best.Root.Position.X - Toward.X * 2, Proxy.Position.Y, Best.Root.Position.Z - Toward.Z * 2) * Proxy.CFrame.Rotation
+							local Goal = Flat(Best.Root.Position - Proxy.Position) - Toward * 2
+							Velocity.Velocity = Goal.Unit * math.min(Goal.Magnitude * 8, 17) + Vector3.new(0, Current.Y, 0)
 						end
 					elseif Action == "Blocking" and Defense.MagnetBlock then
 						local Best, BestDistance = nil, Reach
@@ -14570,7 +14571,8 @@ task.spawn(function()
 						end
 						if Best and BestDistance > 3 then
 							local Toward = Flat(Best.Root.Position - Proxy.Position).Unit
-							Proxy.CFrame = CFrame.new(Best.Root.Position.X - Toward.X * 2.5, Proxy.Position.Y, Best.Root.Position.Z - Toward.Z * 2.5) * Proxy.CFrame.Rotation
+							local Goal = Flat(Best.Root.Position - Proxy.Position) - Toward * 2.5
+							Velocity.Velocity = Goal.Unit * math.min(Goal.Magnitude * 8, 17) + Vector3.new(0, Current.Y, 0)
 						end
 					elseif Action == "Rebounding" and Defense.MagnetRebound then
 						local Best, BestDistance = nil, Reach
@@ -14581,7 +14583,8 @@ task.spawn(function()
 							end
 						end
 						if Best then
-							Proxy.CFrame = CFrame.new(Best.Position.X, Proxy.Position.Y, Best.Position.Z) * Proxy.CFrame.Rotation
+							local Goal = Flat(Best.Position - Proxy.Position)
+							Velocity.Velocity = Goal.Unit * math.min(Goal.Magnitude * 8, 17) + Vector3.new(0, Current.Y, 0)
 						end
 					end
 				end
@@ -14594,7 +14597,8 @@ task.spawn(function()
 					LiftAction = Action
 					LiftBase = Proxy.Position.Y
 				end
-				local Maximum = Action == "Dunking" and Plus.Player.DunkHeightValue or Plus.Player.ShotHeightValue
+				local MaxCap = Action == "Dunking" and 15 or 8
+				local Maximum = math.min(Action == "Dunking" and Plus.Player.DunkHeightValue or Plus.Player.ShotHeightValue, MaxCap)
 				local Rise = Proxy.Position.Y - LiftBase
 				if Rise < Maximum then
 					Proxy.CFrame += Vector3.new(0, math.min(Maximum - Rise, 70 * DeltaTime), 0)
@@ -15222,10 +15226,10 @@ task.spawn(function()
 			local Page = PlayerCategory:CreateTab({ Title = "Heights", Icon = Icons.Move })
 			local Dunk = Page:CreateSection({ Title = "Dunk Height", Icon = Icons.Move })
 			Dunk:AddToggle({ Title = "Dunk Height", Description = "Your dunks go way up", Keybind = true, Flag = "DunkHeight", Default = Plus.Player.DunkHeight, Callback = function(V) Plus.Player.DunkHeight = V end })
-			Dunk:AddSlider({ Title = "Height", Description = "How high your dunks go", Min = 5, Max = 120, Default = Plus.Player.DunkHeightValue, Step = 1, Decimals = 1, Flag = "DunkHeightValue", Callback = function(V) Plus.Player.DunkHeightValue = V end })
+			Dunk:AddSlider({ Title = "Height", Description = "How high your dunks go", Min = 5, Max = 15, Default = math.min(Plus.Player.DunkHeightValue, 15), Step = 1, Decimals = 1, Flag = "DunkHeightValue", Callback = function(V) Plus.Player.DunkHeightValue = V end })
 			local Shot = Page:CreateSection({ Title = "Jump Shot Height", Icon = Icons.Move })
 			Shot:AddToggle({ Title = "Jump Shot Height", Description = "Your jumpers go way up", Keybind = true, Flag = "ShotHeight", Default = Plus.Player.ShotHeight, Callback = function(V) Plus.Player.ShotHeight = V end })
-			Shot:AddSlider({ Title = "Shot Height", Description = "How high your jumpers go", Min = 2, Max = 80, Default = Plus.Player.ShotHeightValue, Step = 1, Decimals = 1, Flag = "ShotHeightValue", Callback = function(V) Plus.Player.ShotHeightValue = V end })
+			Shot:AddSlider({ Title = "Shot Height", Description = "How high your jumpers go", Min = 2, Max = 8, Default = math.min(Plus.Player.ShotHeightValue, 8), Step = 1, Decimals = 1, Flag = "ShotHeightValue", Callback = function(V) Plus.Player.ShotHeightValue = V end })
 		end
 
 		-- // Menu: Auto Play
@@ -16959,9 +16963,9 @@ do
 		if Ball then
 			local Offset = Flat(Ball.Position - Proxy.Position)
 			if Aural.Ball.MagnetMode == "Teleport" then
-				if os.clock() - LastTeleport > 0.3 and Offset.Magnitude > 1 then
-					LastTeleport = os.clock()
-					Proxy.CFrame = CFrame.new(Ball.Position.X, Proxy.Position.Y, Ball.Position.Z) * Proxy.CFrame.Rotation
+				-- Interpolated snap: fast velocity burst instead of instant CFrame teleport
+				if Offset.Magnitude > 0.5 then
+					Velocity.Velocity = Offset.Unit * math.min(Aural.Ball.MagnetSpeed * 1.5, 18) + Vector3.new(0, Current.Y, 0)
 				end
 			elseif Offset.Magnitude > 0.5 then
 				Velocity.Velocity = Offset.Unit * Aural.Ball.MagnetSpeed + Vector3.new(0, Current.Y, 0)
@@ -17957,4 +17961,4 @@ do
 end
 
 -- // Ready
-Notify("Aural V2", "Ready. Press RightShift to toggle.")
+Notify("ArurHub", "Ready. Press RightShift to toggle.")
