@@ -17957,4 +17957,4 @@ do
 end
 
 -- // Ready
-Notify("ArurHub", "Ready. Press RightShift to toggle.")
+Notify("Aural V2", "Ready. Press RightShift to toggle.")
